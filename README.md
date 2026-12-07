@@ -100,7 +100,7 @@ The details of plugin-side failures are in the Jellyfin log, prefixed with `Jell
 1. Set the new version in `build.yaml` (`version`, `changelog`) and in the project file (`AssemblyVersion`, `FileVersion`), and update the install paths above. Change `targetAbi` and the Jellyfin package versions together when targeting a new Jellyfin version.
 2. Commit, then push a tag `v<version>`, for example `v0.4.0.0`.
 
-The Release workflow builds and tests the plugin, then publishes a GitHub release with `jellyfin-share_<version>.zip` and `manifest.json`. The manifest's `imageUrl` (in `build.yaml`) points to `images/jellyfin-share.jpg` on master (16:9, 1280×720). The manifest keeps every earlier version from the previous release's manifest, so Jellyfin servers on older versions still find a compatible one. `scripts/package.py` checks that the tag matches the versions in `build.yaml` and the project file.
+The Release workflow builds and tests the plugin, then publishes a GitHub release with `jellyfin-share_<version>.zip` and `manifest.json`. The manifest's `imageUrl` (in `build.yaml`) points to `images/jellyfin-share.png` on master (16:9, 1280×720). The manifest keeps every earlier version from the previous release's manifest, so Jellyfin servers on older versions still find a compatible one. `scripts/package.py` checks that the tag matches the versions in `build.yaml` and the project file.
 
 ## Compatibility
 
