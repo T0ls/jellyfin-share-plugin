@@ -29,10 +29,13 @@ public sealed class SidecarRefreshScheduler : IDisposable
     public static readonly TimeSpan MaxDelay = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// How long to skip calls after the sidecar answered that it lacks the refresh route.
+    /// Gets how long calls are skipped after the sidecar answered that it lacks the refresh route.
     /// </summary>
-    private static readonly TimeSpan UnsupportedRetry = TimeSpan.FromHours(1);
+    public static readonly TimeSpan UnsupportedRetry = TimeSpan.FromHours(1);
 
+    private readonly TimeSpan _debounce;
+    private readonly TimeSpan _maxDelay;
+    private readonly TimeSpan _unsupportedRetry;
     private readonly SidecarClient _sidecar;
     private readonly ILogger<SidecarRefreshScheduler> _logger;
     private readonly Timer _timer;
@@ -55,7 +58,28 @@ public sealed class SidecarRefreshScheduler : IDisposable
     /// <param name="sidecar">Client for the sidecar's plugin API.</param>
     /// <param name="logger">Instance of the <see cref="ILogger{T}"/> interface.</param>
     public SidecarRefreshScheduler(SidecarClient sidecar, ILogger<SidecarRefreshScheduler> logger)
+        : this(sidecar, logger, Debounce, MaxDelay, UnsupportedRetry)
     {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="SidecarRefreshScheduler"/> class with custom timing, for tests.
+    /// </summary>
+    /// <param name="sidecar">Client for the sidecar's plugin API.</param>
+    /// <param name="logger">Instance of the <see cref="ILogger{T}"/> interface.</param>
+    /// <param name="debounce">Quiet period before a refresh is sent.</param>
+    /// <param name="maxDelay">Longest wait after the first change.</param>
+    /// <param name="unsupportedRetry">How long calls are skipped after a 404.</param>
+    internal SidecarRefreshScheduler(
+        SidecarClient sidecar,
+        ILogger<SidecarRefreshScheduler> logger,
+        TimeSpan debounce,
+        TimeSpan maxDelay,
+        TimeSpan unsupportedRetry)
+    {
+        _debounce = debounce;
+        _maxDelay = maxDelay;
+        _unsupportedRetry = unsupportedRetry;
         _sidecar = sidecar;
         _logger = logger;
         _timer = new Timer(_ => OnTimer());
@@ -77,8 +101,8 @@ public sealed class SidecarRefreshScheduler : IDisposable
             var now = DateTime.UtcNow;
             _firstPending ??= now;
             _pendingReason = reason;
-            var latest = _firstPending.Value + MaxDelay - now;
-            var due = latest < Debounce ? latest : Debounce;
+            var latest = _firstPending.Value + _maxDelay - now;
+            var due = latest < _debounce ? latest : _debounce;
             _timer.Change(due < TimeSpan.Zero ? TimeSpan.Zero : due, Timeout.InfiniteTimeSpan);
         }
 
@@ -192,12 +216,12 @@ public sealed class SidecarRefreshScheduler : IDisposable
             case StatusCodes.Status404NotFound:
                 if (settings == _unsupportedFor)
                 {
-                    _unsupportedUntil = DateTime.UtcNow + UnsupportedRetry;
+                    _unsupportedUntil = DateTime.UtcNow + _unsupportedRetry;
                     break;
                 }
 
                 _unsupportedFor = settings;
-                _unsupportedUntil = DateTime.UtcNow + UnsupportedRetry;
+                _unsupportedUntil = DateTime.UtcNow + _unsupportedRetry;
                 _logger.LogInformation(
                     "Jellyfin Share: the sidecar does not support refresh notifications; it re-reads users and libraries periodically. Update the sidecar to apply changes immediately");
                 break;

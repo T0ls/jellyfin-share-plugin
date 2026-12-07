@@ -25,6 +25,16 @@ docker run --rm -v "$PWD":/src:z -w /src mcr.microsoft.com/dotnet/sdk:10.0 dotne
 
 The plugin is `Jellyfin.Plugin.JellyfinShare/bin/Release/net10.0/Jellyfin.Plugin.JellyfinShare.dll`.
 
+## Test
+
+Unit tests cover the sidecar client, the endpoints' error handling, the Web client injection, and refresh notifications. They run in CI:
+
+```sh
+docker run --rm -v "$PWD":/src:z -w /src mcr.microsoft.com/dotnet/sdk:10.0 dotnet test -c Release
+```
+
+`tests/e2e/run.sh` runs the plugin against a real Jellyfin and sidecar in throwaway containers, without a reverse proxy: sharing through the API, the injected Web client, refresh notifications on user and library changes, and, when Chrome or Chromium and Node.js are installed, the sharing dialog in headless Chrome. It needs Docker, Python 3, and a jellyfin-share checkout (`SIDECAR_DIR`, by default `../jellyfin-share`). It uses host port 18096 (`PORT`) and removes its containers at exit.
+
 ## Install manually
 
 1. Create `plugins/JellyfinShare_0.3.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.

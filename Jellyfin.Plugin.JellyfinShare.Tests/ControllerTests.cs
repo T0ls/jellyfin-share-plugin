@@ -1,0 +1,206 @@
+using System.Net;
+using System.Security.Claims;
+using Jellyfin.Plugin.JellyfinShare.Api;
+using Jellyfin.Plugin.JellyfinShare.Sidecar;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging.Abstractions;
+using Xunit;
+
+namespace Jellyfin.Plugin.JellyfinShare.Tests;
+
+public class ControllerTests
+{
+    private static readonly Guid User = Guid.Parse("b96b1497-93e4-425e-8027-8cf422dc3e26");
+    private static readonly Guid Item = Guid.Parse("d263f472-7893-34cd-98fa-252dd51d6bd8");
+    private static readonly Guid Recipient = Guid.Parse("34892d74-de01-4b11-a7b6-0dd99f852b54");
+
+    private readonly FakeSidecar _sidecar = new();
+
+    public ControllerTests()
+    {
+        TestPlugin.Configure();
+    }
+
+    [Fact]
+    public async Task ForwardsReadAsTheSignedInUser()
+    {
+        var controller = Controller();
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(HttpStatusCode.OK, "{\"itemId\":\"x\"}"));
+
+        var result = Assert.IsType<ContentResult>(await controller.GetItem(Item, CancellationToken.None));
+
+        Assert.Equal(200, result.StatusCode);
+        Assert.Equal("{\"itemId\":\"x\"}", result.Content);
+        Assert.Equal("application/json", result.ContentType);
+        Assert.Equal("no-store", controller.Response.Headers.CacheControl.ToString());
+        var request = _sidecar.Requests.Single();
+        Assert.Equal(HttpMethod.Get, request.Method);
+        Assert.Equal("http://sidecar:8000/plugin/v1/items/d263f472789334cd98fa252dd51d6bd8", request.Uri.ToString());
+        Assert.Equal("b96b149793e4425e80278cf422dc3e26", request.UserId);
+    }
+
+    [Fact]
+    public async Task ForwardsShareAndUnshare()
+    {
+        await Controller().Share(Item, Recipient, CancellationToken.None);
+        await Controller().Unshare(Item, Recipient, CancellationToken.None);
+
+        var expected = "http://sidecar:8000/plugin/v1/items/d263f472789334cd98fa252dd51d6bd8/shares/34892d74de014b11a7b60dd99f852b54";
+        Assert.Collection(
+            _sidecar.Requests,
+            r => Assert.Equal((HttpMethod.Put, expected), (r.Method, r.Uri.ToString())),
+            r => Assert.Equal((HttpMethod.Delete, expected), (r.Method, r.Uri.ToString())));
+    }
+
+    [Fact]
+    public async Task PassesSidecarErrorsThrough()
+    {
+        const string Body = "{\"code\":\"not_owner\",\"message\":\"The item is outside your personal libraries\"}";
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(HttpStatusCode.Forbidden, Body));
+
+        var result = Assert.IsType<ContentResult>(await Controller().GetItem(Item, CancellationToken.None));
+
+        Assert.Equal(403, result.StatusCode);
+        Assert.Equal(Body, result.Content);
+    }
+
+    [Fact]
+    public async Task RejectsRequestsWithoutUser()
+    {
+        var result = await Controller(signedIn: false).GetItem(Item, CancellationToken.None);
+
+        AssertError(result, 403, ErrorCodes.UserRequired);
+        Assert.Empty(_sidecar.Requests);
+    }
+
+    [Fact]
+    public async Task TurnsSidecar401Into503()
+    {
+        // A 401 would make Jellyfin Web sign the user out.
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(HttpStatusCode.Unauthorized, "{\"code\":\"unauthorized\"}"));
+
+        AssertError(await Controller().GetItem(Item, CancellationToken.None), 503, ErrorCodes.NotConfigured);
+    }
+
+    [Fact]
+    public async Task ReportsMissingConfiguration()
+    {
+        TestPlugin.Configure(c => c.PluginToken = string.Empty);
+
+        AssertError(await Controller().GetItem(Item, CancellationToken.None), 503, ErrorCodes.NotConfigured);
+    }
+
+    [Fact]
+    public async Task ReportsUnreachableSidecar()
+    {
+        _sidecar.Respond = (_, _) => throw new HttpRequestException("Connection refused");
+
+        AssertError(await Controller().Share(Item, Recipient, CancellationToken.None), 502, ErrorCodes.SidecarUnavailable);
+    }
+
+    [Fact]
+    public async Task ReportsNonJsonAnswers()
+    {
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Text(HttpStatusCode.OK, "<html></html>"));
+
+        AssertError(await Controller().GetItem(Item, CancellationToken.None), 502, ErrorCodes.SidecarUnavailable);
+    }
+
+    [Fact]
+    public async Task ReportsTimeouts()
+    {
+        _sidecar.Respond = (_, _) => throw new TaskCanceledException("timed out");
+
+        AssertError(await Controller().Unshare(Item, Recipient, CancellationToken.None), 504, ErrorCodes.SidecarTimeout);
+    }
+
+    [Fact]
+    public async Task StatusReportsReadySidecar()
+    {
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(HttpStatusCode.OK, "{\"apiVersion\":1,\"ready\":true}"));
+
+        var status = (await Controller().GetStatus(CancellationToken.None)).Value!;
+
+        Assert.Equal(new SidecarStatus(true, true, 1, null), status);
+        Assert.Null(_sidecar.Requests.Single().UserId);
+    }
+
+    [Fact]
+    public async Task StatusReportsRejectedToken()
+    {
+        _sidecar.Respond = (_, _) => Task.FromResult(
+            FakeSidecar.Json(HttpStatusCode.Unauthorized, "{\"code\":\"unauthorized\",\"message\":\"Invalid plugin token\"}"));
+
+        var status = (await Controller().GetStatus(CancellationToken.None)).Value!;
+
+        Assert.True(status.Reachable);
+        Assert.False(status.Ready);
+        Assert.Equal("HTTP 401: Invalid plugin token", status.Error);
+    }
+
+    [Fact]
+    public async Task StatusReportsSidecarNotReady()
+    {
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(HttpStatusCode.OK, "{\"apiVersion\":1,\"ready\":false}"));
+
+        var status = (await Controller().GetStatus(CancellationToken.None)).Value!;
+
+        Assert.True(status.Reachable);
+        Assert.False(status.Ready);
+        Assert.NotNull(status.Error);
+    }
+
+    [Fact]
+    public async Task StatusReportsUnreachableSidecar()
+    {
+        _sidecar.Respond = (_, _) => throw new HttpRequestException("Connection refused");
+
+        var status = (await Controller().GetStatus(CancellationToken.None)).Value!;
+
+        Assert.Equal(new SidecarStatus(false, false, null, "Connection refused"), status);
+    }
+
+    [Fact]
+    public async Task ServesTheClientScript()
+    {
+        var controller = Controller(signedIn: false);
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Text(HttpStatusCode.OK, "/* client */", "text/javascript"));
+
+        var result = Assert.IsType<FileContentResult>(await controller.GetClientScript(CancellationToken.None));
+
+        Assert.Equal("text/javascript; charset=utf-8", result.ContentType);
+        Assert.Equal("/* client */"u8.ToArray(), result.FileContents);
+        Assert.Equal("no-cache", controller.Response.Headers.CacheControl.ToString());
+    }
+
+    [Fact]
+    public async Task ClientScriptReports502WhenSidecarIsDown()
+    {
+        _sidecar.Respond = (_, _) => throw new HttpRequestException("Connection refused");
+
+        var result = Assert.IsType<ContentResult>(await Controller(signedIn: false).GetClientScript(CancellationToken.None));
+
+        Assert.Equal(502, result.StatusCode);
+        Assert.Equal("text/javascript; charset=utf-8", result.ContentType);
+    }
+
+    private static void AssertError(IActionResult result, int status, string code)
+    {
+        var error = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(status, error.StatusCode);
+        Assert.Equal(code, Assert.IsType<ShareError>(error.Value).Code);
+    }
+
+    private JellyfinShareController Controller(bool signedIn = true)
+    {
+        Claim[] claims = signedIn ? [new Claim("Jellyfin-UserId", User.ToString())] : [];
+        return new JellyfinShareController(new SidecarClient(_sidecar), NullLogger<JellyfinShareController>.Instance)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "Test")) },
+            },
+        };
+    }
+}
