@@ -27,9 +27,9 @@ The plugin is `Jellyfin.Plugin.JellyfinShare/bin/Release/net10.0/Jellyfin.Plugin
 
 ## Install manually
 
-1. Create `plugins/JellyfinShare_0.2.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
+1. Create `plugins/JellyfinShare_0.3.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
 2. Copy `Jellyfin.Plugin.JellyfinShare.dll` into it, readable by the Jellyfin user.
-3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.2.0.0`.
+3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.3.0.0`.
 4. In **Dashboard → Plugins → Jellyfin Share**, set the sidecar URL, for example `http://jellyfin-share:8000`, and the plugin token (see below), save, and select **Test connection**.
 
 Third-party plugins run with the full privileges of the Jellyfin server.
