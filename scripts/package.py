@@ -88,6 +88,7 @@ def main():
         "overview": meta.get("overview", ""),
         "owner": meta.get("owner", ""),
         "category": meta.get("category", "General"),
+        "imageUrl": meta.get("imageUrl", ""),
         "versions": versions,
     }]
     with open(os.path.join(args.out, "manifest.json"), "w", encoding="utf-8") as f:
