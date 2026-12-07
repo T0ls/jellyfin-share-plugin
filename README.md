@@ -7,11 +7,8 @@ Jellyfin plugin for [jellyfin-share](https://github.com/T0ls/jellyfin-share). Th
 - **Sidecar URL**, **Plugin token** and **Load the sharing client in Jellyfin Web** settings in **Dashboard → Plugins → Jellyfin Share**;
 - a **Test connection** button, backed by `GET /JellyfinShare/Status` (administrators only), which checks the token against the sidecar's plugin API and reports whether the sidecar is ready;
 - sharing endpoints served by Jellyfin itself, described below, which the Web client uses;
-- automatic loading of the Web client, served through Jellyfin: no loader script to paste and no reverse proxy.
-
-Planned:
-
-- reacting to Jellyfin library events instead of polling.
+- automatic loading of the Web client, served through Jellyfin: no loader script to paste and no reverse proxy;
+- immediate sidecar updates when users, their library access, or libraries change.
 
 ## Requirements
 
@@ -48,6 +45,12 @@ The reverse proxy for `/jellyfin-share/*` is no longer needed: Jellyfin can be r
 If you loaded the client another way before, with JavaScript Injector or a patched `index.html`, remove that method. A second copy is harmless, since the client ignores it, but the old methods depend on the proxy.
 
 The plugin works alongside other plugins that modify `index.html`, such as File Transformation and JavaScript Injector.
+
+## User and library changes
+
+The sidecar re-reads users and libraries from Jellyfin every 5 minutes. The plugin also tells it to re-read them right away (`POST /plugin/v1/refresh`) when a user is created, deleted, or updated, which includes changes to library access, and when a library is added, removed, renamed, or has its folders or options changed. Changes in a burst are combined into one request, sent 3 seconds after the last change and at most 30 seconds after the first.
+
+Sidecars without this route keep working with the 5-minute re-read; the plugin logs this once and tries again after an hour. Failures are logged as warnings and never affect Jellyfin.
 
 ## Sidecar token
 
