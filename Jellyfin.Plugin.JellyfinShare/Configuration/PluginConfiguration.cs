@@ -16,4 +16,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// Gets or sets the token shared with the sidecar, equal to its PLUGIN_TOKEN.
     /// </summary>
     public string PluginToken { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether Jellyfin Web loads the sharing client automatically.
+    /// </summary>
+    public bool InjectWebClient { get; set; } = true;
 }

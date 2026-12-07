@@ -4,14 +4,16 @@ Jellyfin plugin for [jellyfin-share](https://github.com/T0ls/jellyfin-share). Th
 
 **Status: early setup.** The plugin currently provides:
 
-- **Sidecar URL** and **Plugin token** settings in **Dashboard → Plugins → Jellyfin Share**;
+- **Sidecar URL**, **Plugin token** and **Load the sharing client in Jellyfin Web** settings in **Dashboard → Plugins → Jellyfin Share**;
 - a **Test connection** button, backed by `GET /JellyfinShare/Status` (administrators only), which checks the token against the sidecar's plugin API and reports whether the sidecar is ready;
-- sharing endpoints served by Jellyfin itself, described below. The Web client does not use them yet: it still calls the sidecar through the reverse proxy.
+- sharing endpoints served by Jellyfin itself, described below, which the Web client uses;
+- automatic loading of the Web client: no loader script to paste.
+
+The Web client file is still served by the sidecar at `/jellyfin-share/client.js`, so the reverse proxy must still route `/jellyfin-share/*` to the sidecar.
 
 Planned:
 
-- switching the Web client to the plugin endpoints, which removes the reverse proxy;
-- injecting the Web client without a manual loader script;
+- serving `client.js` through Jellyfin, which removes the reverse proxy;
 - reacting to Jellyfin library events instead of polling.
 
 ## Requirements
@@ -37,6 +39,14 @@ The plugin is `Jellyfin.Plugin.JellyfinShare/bin/Release/net10.0/Jellyfin.Plugin
 4. In **Dashboard → Plugins → Jellyfin Share**, set the sidecar URL, for example `http://jellyfin-share:8000`, and the plugin token (see below), save, and select **Test connection**.
 
 Third-party plugins run with the full privileges of the Jellyfin server.
+
+## Web client
+
+With **Load the sharing client in Jellyfin Web** enabled (the default), the plugin adds `<script defer src="/jellyfin-share/client.js"></script>` to Jellyfin Web's `index.html` as it is served. Files on disk are not changed, so Jellyfin updates are not affected, and turning the setting off restores the original page. Users must reload Jellyfin Web after a change.
+
+If you load the client another way, with JavaScript Injector or a patched `index.html`, remove that method or turn the setting off. A page that already contains the script tag is left unchanged, and the client ignores a second copy.
+
+The plugin works alongside other plugins that modify `index.html`, such as File Transformation and JavaScript Injector.
 
 ## Sidecar token
 

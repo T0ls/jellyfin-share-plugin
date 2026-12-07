@@ -1,6 +1,8 @@
 using Jellyfin.Plugin.JellyfinShare.Sidecar;
+using Jellyfin.Plugin.JellyfinShare.Web;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Jellyfin.Plugin.JellyfinShare;
@@ -14,5 +16,6 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
         serviceCollection.AddSingleton<SidecarClient>();
+        serviceCollection.AddTransient<IStartupFilter, WebClientInjectionStartupFilter>();
     }
 }
