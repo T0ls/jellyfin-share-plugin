@@ -1,6 +1,17 @@
-# jellyfin-share-plugin
+# Jellyfin Plugin - Jellyfin Share
 
-Jellyfin plugin for [jellyfin-share](https://github.com/T0ls/jellyfin-share). The plugin integrates sharing into Jellyfin. The sidecar remains the only component with write access to media and performs the filesystem operations, so Jellyfin can keep its media mounts read-only.
+The Jellyfin Share plugin lets Jellyfin users share movies and series from their personal library with other users, straight from Jellyfin Web. It works together with the [jellyfin-share](https://github.com/T0ls/jellyfin-share) sidecar: the plugin integrates sharing into Jellyfin, while the sidecar remains the only component with write access to media and performs the filesystem operations, so Jellyfin can keep its media mounts read-only.
+
+<p align="center">
+  <img src="https://img.shields.io/github/last-commit/T0ls/jellyfin-share-plugin/master?logo=semantic-release&logoColor=white&label=Last%20Updated&labelColor=black&color=AA5CC3&cacheSeconds=3600" alt="Last Updated">
+  <img src="https://img.shields.io/github/v/release/T0ls/jellyfin-share-plugin?logo=github&label=Release&labelColor=black&color=00A4DC&cacheSeconds=3600" alt="Latest Release">
+  <img src="https://img.shields.io/badge/Jellyfin%20Version-12.4-AA5CC3?logo=jellyfin&logoColor=00A4DC&labelColor=black" alt="Jellyfin Version">
+  <br><br>
+  <img src="https://img.shields.io/github/downloads/T0ls/jellyfin-share-plugin/total?label=Downloads&labelColor=black&color=00A4DC&cacheSeconds=600" alt="Downloads">
+  <img src="https://img.shields.io/github/license/T0ls/jellyfin-share-plugin?label=License&labelColor=black&color=AA5CC3" alt="License">
+  <br><br>
+  <img alt="Jellyfin Share" src="images/jellyfin-share.png" width="80%">
+</p>
 
 **Status: early setup.** The plugin currently provides:
 
