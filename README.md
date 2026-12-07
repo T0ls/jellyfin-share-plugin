@@ -35,14 +35,20 @@ docker run --rm -v "$PWD":/src:z -w /src mcr.microsoft.com/dotnet/sdk:10.0 dotne
 
 `tests/e2e/run.sh` runs the plugin against a real Jellyfin and sidecar in throwaway containers, without a reverse proxy: sharing through the API, the injected Web client, refresh notifications on user and library changes, and, when Chrome or Chromium and Node.js are installed, the sharing dialog in headless Chrome. It needs Docker, Python 3, and a jellyfin-share checkout (`SIDECAR_DIR`, by default `../jellyfin-share`). It uses host port 18096 (`PORT`) and removes its containers at exit.
 
-## Install manually
+## Install
+
+1. In **Dashboard → Plugins → Repositories**, add a repository with the URL `https://github.com/T0ls/jellyfin-share-plugin/releases/latest/download/manifest.json`.
+2. In **Dashboard → Plugins → Catalog**, install **Jellyfin Share**, then restart Jellyfin.
+3. In **Dashboard → Plugins → Jellyfin Share**, set the sidecar URL, for example `http://jellyfin-share:8000`, and the plugin token (see [Sidecar token](#sidecar-token)), save, and select **Test connection**.
+
+Updates appear in the catalog like those of other plugins. Third-party plugins run with the full privileges of the Jellyfin server.
+
+### Install manually
 
 1. Create `plugins/JellyfinShare_0.3.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
 2. Copy `Jellyfin.Plugin.JellyfinShare.dll` into it, readable by the Jellyfin user.
 3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.3.0.0`.
-4. In **Dashboard → Plugins → Jellyfin Share**, set the sidecar URL, for example `http://jellyfin-share:8000`, and the plugin token (see below), save, and select **Test connection**.
-
-Third-party plugins run with the full privileges of the Jellyfin server.
+4. Configure the plugin as in step 3 above.
 
 ## Web client
 
@@ -88,6 +94,13 @@ Item endpoints forward to the sidecar's [plugin API](https://github.com/T0ls/jel
 | 504 | `sidecar_timeout` | The sidecar did not answer in time (15 seconds for reads, 120 for changes). A change may still complete |
 
 The details of plugin-side failures are in the Jellyfin log, prefixed with `Jellyfin Share:`.
+
+## Release
+
+1. Set the new version in `build.yaml` (`version`, `changelog`) and in the project file (`AssemblyVersion`, `FileVersion`), and update the install paths above. Change `targetAbi` and the Jellyfin package versions together when targeting a new Jellyfin version.
+2. Commit, then push a tag `v<version>`, for example `v0.4.0.0`.
+
+The Release workflow builds and tests the plugin, then publishes a GitHub release with `jellyfin-share_<version>.zip` and `manifest.json`. The manifest keeps every earlier version from the previous release's manifest, so Jellyfin servers on older versions still find a compatible one. `scripts/package.py` checks that the tag matches the versions in `build.yaml` and the project file.
 
 ## Compatibility
 

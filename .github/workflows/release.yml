@@ -1,0 +1,49 @@
+name: Release
+
+# Push a tag v<version> matching build.yaml to publish a release with the plugin zip and the repository
+# manifest. Jellyfin reads the manifest from the latest release:
+# https://github.com/<owner>/<repo>/releases/latest/download/manifest.json
+
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet build -c Release
+      - run: dotnet test -c Release --no-build
+      - name: Fetch the previous manifest
+        run: |
+          mkdir -p previous
+          # The first release has none.
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern manifest.json --dir previous || true
+      - name: Package
+        run: >
+          python3 scripts/package.py
+          --dll Jellyfin.Plugin.JellyfinShare/bin/Release/net10.0/Jellyfin.Plugin.JellyfinShare.dll
+          --tag "$TAG"
+          --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          --previous previous/manifest.json
+          --out dist
+      - name: Publish the release
+        run: |
+          python3 -c 'import json; print(json.load(open("dist/manifest.json"))[0]["versions"][0]["changelog"])' > notes.md
+          gh release create "$TAG" dist/*.zip dist/manifest.json --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file notes.md --latest
