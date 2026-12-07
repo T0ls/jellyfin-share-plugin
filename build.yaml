@@ -1,7 +1,7 @@
 # Metadata for packaging with jprm (https://github.com/oddstr13/jellyfin-plugin-repository-manager).
 name: "Jellyfin Share"
 guid: "6462b145-a660-4ca1-befb-dc8eaf087c9c"
-version: "0.1.0.0"
+version: "0.2.0.0"
 targetAbi: "12.4.0.0"
 framework: "net10.0"
 overview: "Share movies and series between personal libraries"
@@ -13,4 +13,7 @@ owner: "T0ls"
 artifacts:
   - "Jellyfin.Plugin.JellyfinShare.dll"
 changelog: >
-  Initial setup: sidecar URL setting and connection check.
+  Sharing endpoints served by Jellyfin, forwarded to the sidecar's plugin API
+  with a shared token. The Web client is loaded automatically and served
+  through Jellyfin, so the reverse proxy is no longer needed. Requires a
+  sidecar with PLUGIN_TOKEN set.
