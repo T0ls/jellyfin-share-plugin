@@ -98,6 +98,39 @@ public class JellyfinShareController : ControllerBase
     }
 
     /// <summary>
+    /// Serves the Web client, forwarded from the sidecar, which keeps the only copy.
+    /// </summary>
+    /// <remarks>
+    /// Public, like the rest of Jellyfin Web: index.html loads it before the user signs in.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The script, or 502 when the sidecar does not serve it.</returns>
+    [HttpGet("client.js")]
+    [AllowAnonymous]
+    [Produces("text/javascript")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status502BadGateway)]
+    public async Task<IActionResult> GetClientScript(CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "no-cache";
+        try
+        {
+            var script = await _sidecar.GetClientScriptAsync(cancellationToken).ConfigureAwait(false);
+            return File(script, "text/javascript; charset=utf-8");
+        }
+        catch (SidecarException ex)
+        {
+            _logger.LogWarning("Jellyfin Share: cannot load client.js from the sidecar: {Reason}", ex.Message);
+            return new ContentResult
+            {
+                StatusCode = StatusCodes.Status502BadGateway,
+                Content = "/* The sharing client is unavailable. See the Jellyfin log. */",
+                ContentType = "text/javascript; charset=utf-8",
+            };
+        }
+    }
+
+    /// <summary>
     /// Gets the share state of an item owned by the current user.
     /// </summary>
     /// <param name="itemId">The item ID. Episodes and seasons resolve to their series.</param>

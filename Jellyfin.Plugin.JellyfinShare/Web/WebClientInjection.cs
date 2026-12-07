@@ -36,9 +36,10 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
 public sealed class WebClientInjectionMiddleware
 {
     /// <summary>
-    /// Where Jellyfin Web loads the client from. The sidecar serves it there through the reverse proxy.
+    /// Where Jellyfin Web loads the client from: the plugin's /JellyfinShare/client.js, relative to
+    /// {base URL}/web/ so that a Jellyfin base URL is kept. index.html has no &lt;base&gt; element.
     /// </summary>
-    public const string ClientScriptPath = "/jellyfin-share/client.js";
+    public const string ClientScriptPath = "../JellyfinShare/client.js";
 
     private const string ScriptTag = "<script defer src=\"" + ClientScriptPath + "\"></script>";
 
@@ -113,7 +114,8 @@ public sealed class WebClientInjectionMiddleware
     }
 
     /// <summary>
-    /// Adds the script tag before the closing body tag, unless the page already loads the client.
+    /// Adds the script tag before the closing body tag, unless the page already has it. Other ways of loading
+    /// the client (a loader script, a patched index.html) are harmless: the client ignores a second copy.
     /// </summary>
     /// <param name="html">The page as UTF-8 bytes.</param>
     /// <returns>The page with the tag, or unchanged.</returns>

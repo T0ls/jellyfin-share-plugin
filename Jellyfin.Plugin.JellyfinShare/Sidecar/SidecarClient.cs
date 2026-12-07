@@ -26,6 +26,10 @@ public class SidecarClient
 
     private const string ApiPrefix = "plugin/v1/";
 
+    private const string ClientScriptPath = "jellyfin-share/client.js";
+
+    private const int MaxClientScriptBytes = 1024 * 1024;
+
     private readonly IHttpClientFactory _httpClientFactory;
 
     /// <summary>
@@ -85,6 +89,45 @@ public class SidecarClient
                 "application/json",
                 StringComparison.OrdinalIgnoreCase);
             return new SidecarResponse((int)response.StatusCode, isJson ? body : null);
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new SidecarException(SidecarFailure.Unreachable, ex.Message, ex);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new SidecarException(SidecarFailure.Timeout, "The sidecar did not answer in time.", ex);
+        }
+    }
+
+    /// <summary>
+    /// Downloads the Web client, which the sidecar serves publicly at /jellyfin-share/client.js.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The script.</returns>
+    /// <exception cref="SidecarException">The URL is invalid, or the sidecar does not serve the script in time.</exception>
+    public async Task<byte[]> GetClientScriptAsync(CancellationToken cancellationToken)
+    {
+        var config = Plugin.Instance?.Configuration
+            ?? throw new SidecarException(SidecarFailure.NotConfigured, "The plugin is not loaded.");
+        var uri = new Uri(GetBaseUri(config), ClientScriptPath);
+
+        using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutSource.CancelAfter(ReadTimeout);
+        try
+        {
+            var client = _httpClientFactory.CreateClient();
+            client.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
+            client.MaxResponseContentBufferSize = MaxClientScriptBytes;
+            using var response = await client.GetAsync(uri, timeoutSource.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new SidecarException(
+                    SidecarFailure.Unreachable,
+                    $"GET {ClientScriptPath} returned HTTP {(int)response.StatusCode}.");
+            }
+
+            return await response.Content.ReadAsByteArrayAsync(timeoutSource.Token).ConfigureAwait(false);
         }
         catch (HttpRequestException ex)
         {

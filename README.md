@@ -7,13 +7,10 @@ Jellyfin plugin for [jellyfin-share](https://github.com/T0ls/jellyfin-share). Th
 - **Sidecar URL**, **Plugin token** and **Load the sharing client in Jellyfin Web** settings in **Dashboard → Plugins → Jellyfin Share**;
 - a **Test connection** button, backed by `GET /JellyfinShare/Status` (administrators only), which checks the token against the sidecar's plugin API and reports whether the sidecar is ready;
 - sharing endpoints served by Jellyfin itself, described below, which the Web client uses;
-- automatic loading of the Web client: no loader script to paste.
-
-The Web client file is still served by the sidecar at `/jellyfin-share/client.js`, so the reverse proxy must still route `/jellyfin-share/*` to the sidecar.
+- automatic loading of the Web client, served through Jellyfin: no loader script to paste and no reverse proxy.
 
 Planned:
 
-- serving `client.js` through Jellyfin, which removes the reverse proxy;
 - reacting to Jellyfin library events instead of polling.
 
 ## Requirements
@@ -42,9 +39,13 @@ Third-party plugins run with the full privileges of the Jellyfin server.
 
 ## Web client
 
-With **Load the sharing client in Jellyfin Web** enabled (the default), the plugin adds `<script defer src="/jellyfin-share/client.js"></script>` to Jellyfin Web's `index.html` as it is served. Files on disk are not changed, so Jellyfin updates are not affected, and turning the setting off restores the original page. Users must reload Jellyfin Web after a change.
+With **Load the sharing client in Jellyfin Web** enabled (the default), the plugin adds `<script defer src="../JellyfinShare/client.js"></script>` to Jellyfin Web's `index.html` as it is served. The path is relative to `/web/`, so a Jellyfin base URL is kept. Files on disk are not changed, so Jellyfin updates are not affected, and turning the setting off restores the original page. Users must reload Jellyfin Web after a change.
 
-If you load the client another way, with JavaScript Injector or a patched `index.html`, remove that method or turn the setting off. A page that already contains the script tag is left unchanged, and the client ignores a second copy.
+`GET /JellyfinShare/client.js` is public, like the rest of Jellyfin Web, because the page loads it before sign-in. The plugin fetches it from the sidecar's `/jellyfin-share/client.js` over the internal network on each request, so the sidecar keeps the only copy and updating the sidecar updates the client. If the sidecar is unreachable, the route answers 502 and the log says why.
+
+The reverse proxy for `/jellyfin-share/*` is no longer needed: Jellyfin can be reached directly, and the sidecar only needs to be reachable from Jellyfin.
+
+If you loaded the client another way before, with JavaScript Injector or a patched `index.html`, remove that method. A second copy is harmless, since the client ignores it, but the old methods depend on the proxy.
 
 The plugin works alongside other plugins that modify `index.html`, such as File Transformation and JavaScript Injector.
 
@@ -62,6 +63,7 @@ Item endpoints require a signed-in Jellyfin user (API keys are rejected with `us
 | `PUT /JellyfinShare/Items/{itemId}/Shares/{recipientId}` | Share the item with a user |
 | `DELETE /JellyfinShare/Items/{itemId}/Shares/{recipientId}` | Remove the share |
 | `GET /JellyfinShare/Status` | Connection check, administrators only |
+| `GET /JellyfinShare/client.js` | The Web client, forwarded from the sidecar. Public |
 
 Item endpoints forward to the sidecar's [plugin API](https://github.com/T0ls/jellyfin-share/blob/master/docs/plugin-api.md) and return its responses and error codes unchanged. Errors raised by the plugin itself use the same `{"code", "message"}` body:
 
