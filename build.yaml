@@ -10,8 +10,8 @@ description: >
   in the recipient's personal library.
 category: "General"
 owner: "T0ls"
-# Shown in the plugin catalog; Jellyfin also downloads it on install. 16:9 PNG.
-imageUrl: "https://raw.githubusercontent.com/T0ls/jellyfin-share-plugin/master/images/jellyfin-share.png"
+# Shown in the plugin catalog; Jellyfin also downloads it on install. 16:9 JPEG.
+imageUrl: "https://raw.githubusercontent.com/T0ls/jellyfin-share-plugin/master/images/jellyfin-share.jpg"
 artifacts:
   - "Jellyfin.Plugin.JellyfinShare.dll"
 changelog: >
