@@ -1,0 +1,16 @@
+# Metadata for packaging with jprm (https://github.com/oddstr13/jellyfin-plugin-repository-manager).
+name: "Jellyfin Share"
+guid: "6462b145-a660-4ca1-befb-dc8eaf087c9c"
+version: "0.1.0.0"
+targetAbi: "12.4.0.0"
+framework: "net10.0"
+overview: "Share movies and series between personal libraries"
+description: >
+  Connects Jellyfin to the jellyfin-share sidecar, which places filesystem links
+  in the recipient's personal library.
+category: "General"
+owner: "T0ls"
+artifacts:
+  - "Jellyfin.Plugin.JellyfinShare.dll"
+changelog: >
+  Initial setup: sidecar URL setting and connection check.

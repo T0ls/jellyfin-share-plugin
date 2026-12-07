@@ -1,0 +1,15 @@
+# Build output
+bin/
+obj/
+artifacts/
+*.zip
+
+# IDEs and operating systems
+.vs/
+.idea/
+.vscode/
+*.user
+*.swp
+*~
+.DS_Store
+Thumbs.db

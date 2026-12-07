@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Jellyfin Share</title>
+</head>
+<body>
+    <div id="JellyfinShareConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button">
+        <div data-role="content">
+            <div class="content-primary">
+                <form id="JellyfinShareConfigForm">
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="SidecarUrl">Sidecar URL</label>
+                        <input id="SidecarUrl" name="SidecarUrl" type="url" is="emby-input" required />
+                        <div class="fieldDescription">Internal address of the jellyfin-share sidecar, as reached from the Jellyfin server, for example http://jellyfin-share:8000.</div>
+                    </div>
+                    <div>
+                        <button is="emby-button" type="submit" class="raised button-submit block emby-button">
+                            <span>Save</span>
+                        </button>
+                        <button is="emby-button" type="button" id="JellyfinShareTest" class="raised block emby-button">
+                            <span>Test connection</span>
+                        </button>
+                    </div>
+                    <p id="JellyfinShareStatus" role="status"></p>
+                </form>
+            </div>
+        </div>
+        <script type="text/javascript">
+            (() => {
+                const pluginId = '6462b145-a660-4ca1-befb-dc8eaf087c9c';
+                const page = document.querySelector('#JellyfinShareConfigPage');
+                const status = page.querySelector('#JellyfinShareStatus');
+
+                page.addEventListener('pageshow', () => {
+                    Dashboard.showLoadingMsg();
+                    ApiClient.getPluginConfiguration(pluginId).then(config => {
+                        page.querySelector('#SidecarUrl').value = config.SidecarUrl;
+                        Dashboard.hideLoadingMsg();
+                    });
+                });
+
+                page.querySelector('#JellyfinShareConfigForm').addEventListener('submit', event => {
+                    event.preventDefault();
+                    Dashboard.showLoadingMsg();
+                    ApiClient.getPluginConfiguration(pluginId).then(config => {
+                        config.SidecarUrl = page.querySelector('#SidecarUrl').value.trim();
+                        ApiClient.updatePluginConfiguration(pluginId, config).then(Dashboard.processPluginConfigurationUpdateResult);
+                    });
+                });
+
+                page.querySelector('#JellyfinShareTest').addEventListener('click', () => {
+                    status.textContent = 'Testing…';
+                    ApiClient.fetch({ url: ApiClient.getUrl('JellyfinShare/Status'), type: 'GET', dataType: 'json' })
+                        .then(result => { status.textContent = result.Reachable ? 'Sidecar reachable.' : `Sidecar not reachable: ${result.Error}`; })
+                        .catch(() => { status.textContent = 'Request failed. Check the Jellyfin logs.'; });
+                });
+            })();
+        </script>
+    </div>
+</body>
+</html>
