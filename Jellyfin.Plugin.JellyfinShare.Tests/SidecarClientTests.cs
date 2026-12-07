@@ -51,6 +51,18 @@ public class SidecarClientTests
         Assert.Null(_sidecar.Requests.Single().UserId);
     }
 
+    [Fact]
+    public async Task SendsJsonBodyOnlyWhenGiven()
+    {
+        await _client.SendAsync(HttpMethod.Put, "libraries", null, "{\"revision\":1}", Timeout, CancellationToken.None);
+        await _client.SendAsync(HttpMethod.Post, "refresh", null, Timeout, CancellationToken.None);
+
+        Assert.Collection(
+            _sidecar.Requests,
+            r => Assert.Equal(("application/json; charset=utf-8", "{\"revision\":1}"), (r.ContentType, r.Body)),
+            r => Assert.Equal((null, null), (r.ContentType, r.Body)));
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("0123456789abcdef0123456789abcde")] // 31 characters

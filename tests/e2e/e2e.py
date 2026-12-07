@@ -2,7 +2,7 @@
 
 setup: completes the startup wizard, creates alice and bob with one personal movie library each, an API key
 for the sidecar, and the plugin configuration. Prints the API key.
-test: checks the plugin's endpoints, the Web client injection, and refresh notifications on user and library
+test: checks the plugin's endpoints, library ownership settings, the Web client injection, and refresh notifications on user and library
 changes. Exits with status 1 if any check fails.
 """
 import argparse
@@ -21,11 +21,11 @@ SCRIPT_TAG = '<script defer src="../JellyfinShare/client.js"></script>'
 failures = 0
 
 
-def request(base, method, path, body=None, token=None, headers=None):
-    """Returns (status, headers, body bytes). Never raises on HTTP errors."""
+def request(base, method, path, body=None, token=None, headers=None, raw=None):
+    """Returns (status, headers, body bytes). Never raises on HTTP errors. raw: body bytes, sent as is."""
     auth = CLIENT + (f', Token="{token}"' if token else "")
     req = urllib.request.Request(base + path, method=method,
-                                 data=json.dumps(body).encode() if body is not None else None,
+                                 data=raw if raw is not None else json.dumps(body).encode() if body is not None else None,
                                  headers={"Authorization": auth, "Content-Type": "application/json", **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=180) as r:
@@ -57,9 +57,23 @@ def set_access(base, admin, user_id, folder_ids):
     call(base, "POST", f"/Users/{user_id}/Policy", policy, admin)
 
 
+def start_wizard(base):
+    """Sends the first startup wizard step, waiting while Jellyfin finishes loading (it answers 503 or resets
+    connections until then)."""
+    startup = {"UICulture": "en-US", "MetadataCountryCode": "US", "PreferredMetadataLanguage": "en"}
+    for _ in range(60):
+        try:
+            if request(base, "POST", "/Startup/Configuration", startup)[0] != 503:
+                break
+        except OSError:
+            pass
+        time.sleep(1)
+    call(base, "POST", "/Startup/Configuration", startup)
+
+
 def setup(args):
     base = args.url
-    call(base, "POST", "/Startup/Configuration", {"UICulture": "en-US", "MetadataCountryCode": "US", "PreferredMetadataLanguage": "en"})
+    start_wizard(base)
     call(base, "GET", "/Startup/User")
     call(base, "POST", "/Startup/User", {"Name": "admin", "Password": "adminpw"})
     call(base, "POST", "/Startup/Complete")
@@ -139,6 +153,38 @@ def test(args):
     api("no session", 401, "GET", f"/JellyfinShare/Items/{movie}", None)
     api("API key without user", 403, "GET", f"/JellyfinShare/Items/{movie}", s["apiKey"])
     api("status is for administrators", 403, "GET", "/JellyfinShare/Status", alice)
+
+    print("== Library ownership", flush=True)
+    code, headers, raw = request(base, "GET", "/JellyfinShare/Libraries", token=admin)
+    libraries = json.loads(raw) if code == 200 else {}
+    by_name = {l["name"]: l for l in libraries.get("libraries", [])}
+    check("administrator reads the libraries", code == 200 and sorted(by_name) == ["alice movies", "bob movies"]
+          and headers.get("Cache-Control") == "no-store", f"{code} {sorted(by_name)}")
+    check("each personal library is owned automatically by its user",
+          [o["name"] for o in by_name.get("alice movies", {}).get("owners", [])] == ["alice"]
+          and [o["name"] for o in by_name.get("bob movies", {}).get("owners", [])] == ["bob"]
+          and all(not l["problems"] for l in by_name.values()), json.dumps({n: l["problems"] for n, l in by_name.items()}))
+    api("other users cannot read library settings", 403, "GET", "/JellyfinShare/Libraries", alice)
+
+    def put_libraries(settings):
+        code, _, raw = request(base, "PUT", "/JellyfinShare/Libraries", token=admin, raw=json.dumps(
+            {"revision": libraries["revision"], "libraries": settings}).encode())
+        body = json.loads(raw) if raw else {}
+        if code == 200:
+            libraries["revision"] = body["revision"]
+        return code, body
+
+    if by_name:
+        bob_library = by_name["bob movies"]["id"]
+        code, body = put_libraries({bob_library: {"mode": "auto", "receive": False}})
+        check("administrator saves library settings", code == 200, f"{code} {body}")
+        _, body = api("owner reads the share state", 200, "GET", f"/JellyfinShare/Items/{movie}", alice)
+        check("a library that does not receive takes its user off the recipients", body and body["recipients"] == [], json.dumps(body))
+        code, _ = put_libraries({})
+        check("library settings go back to the defaults", code == 200, f"{code}")
+        code, _, raw = request(base, "PUT", "/JellyfinShare/Libraries", token=admin, raw=json.dumps(
+            {"revision": libraries["revision"] - 1, "libraries": {}}).encode())
+        check("a stale revision is refused", code == 409 and json.loads(raw).get("code") == "conflict", f"{code}")
 
     print("== Web client", flush=True)
     for path in ("/web/", "/web/index.html"):

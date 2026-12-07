@@ -3,6 +3,16 @@
 <head>
     <meta charset="utf-8">
     <title>Jellyfin Share</title>
+    <style>
+        #JellyfinShareConfigPage .jfs-library { margin: 1em 0; padding: 1em; border: 1px solid rgba(128, 128, 128, 0.35); border-radius: 0.3em; background: rgba(128, 128, 128, 0.08); }
+        #JellyfinShareConfigPage .jfs-library h3 { margin: 0 0 0.2em; }
+        #JellyfinShareConfigPage .jfs-library .jfs-locations { margin: 0 0 1em; opacity: 0.7; overflow-wrap: anywhere; }
+        #JellyfinShareConfigPage .jfs-library .jfs-fields { display: flex; flex-wrap: wrap; gap: 0 1.5em; align-items: end; }
+        #JellyfinShareConfigPage .jfs-library .selectContainer { flex: 1 1 14em; margin-bottom: 1em; }
+        #JellyfinShareConfigPage .jfs-library .checkboxContainer { margin-bottom: 1em; }
+        #JellyfinShareConfigPage .jfs-library p { margin: 0.3em 0; }
+        #JellyfinShareConfigPage .jfs-problems { margin: 0.5em 0 0; padding-left: 1.2em; color: #ff9800; }
+    </style>
 </head>
 <body>
     <div id="JellyfinShareConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
@@ -36,9 +46,31 @@
                     </div>
                     <p id="JellyfinShareStatus" role="status"></p>
                 </form>
+
+                <form id="JellyfinShareLibrariesForm">
+                    <h2 class="sectionTitle">Library ownership</h2>
+                    <p class="fieldDescription">
+                        Owners can share the items of a movie or series library with other users. A share goes into a
+                        library of the same kind that receives shares and that the recipient can open. Users with
+                        access to all libraries never receive shares. Settings are stored by the sidecar and apply
+                        at once.
+                    </p>
+                    <div id="JellyfinShareLibraries"></div>
+                    <p id="JellyfinShareLibrariesStatus" role="status"></p>
+                    <div>
+                        <button is="emby-button" type="submit" id="JellyfinShareLibrariesSave" class="raised button-submit block emby-button" disabled>
+                            <span>Save library settings</span>
+                        </button>
+                        <button is="emby-button" type="button" id="JellyfinShareLibrariesReload" class="raised block emby-button">
+                            <span>Reload</span>
+                        </button>
+                    </div>
+                </form>
             </div>
         </div>
         <script type="text/javascript">
+            // No template literals in this page: Jellyfin Web replaces dollar-brace placeholders in plugin pages
+            // with translations before running the script.
             (() => {
                 const pluginId = '6462b145-a660-4ca1-befb-dc8eaf087c9c';
                 const page = document.querySelector('#JellyfinShareConfigPage');
@@ -52,6 +84,7 @@
                         page.querySelector('#InjectWebClient').checked = config.InjectWebClient;
                         Dashboard.hideLoadingMsg();
                     });
+                    loadLibraries();
                 });
 
                 page.querySelector('#JellyfinShareConfigForm').addEventListener('submit', event => {
@@ -61,7 +94,9 @@
                         config.SidecarUrl = page.querySelector('#SidecarUrl').value.trim();
                         config.PluginToken = page.querySelector('#PluginToken').value.trim();
                         config.InjectWebClient = page.querySelector('#InjectWebClient').checked;
-                        ApiClient.updatePluginConfiguration(pluginId, config).then(Dashboard.processPluginConfigurationUpdateResult);
+                        ApiClient.updatePluginConfiguration(pluginId, config)
+                            .then(Dashboard.processPluginConfigurationUpdateResult)
+                            .then(() => loadLibraries());
                     });
                 });
 
@@ -70,10 +105,174 @@
                     ApiClient.fetch({ url: ApiClient.getUrl('JellyfinShare/Status'), type: 'GET', dataType: 'json' })
                         .then(result => {
                             status.textContent = result.Ready
-                                ? `Connected to the sidecar (plugin API v${result.ApiVersion}).`
-                                : `${result.Reachable ? 'Sidecar reachable, but not ready' : 'Sidecar not reachable'}: ${result.Error}`;
+                                ? 'Connected to the sidecar (plugin API v' + result.ApiVersion + ').'
+                                : (result.Reachable ? 'Sidecar reachable, but not ready' : 'Sidecar not reachable') + ': ' + result.Error;
                         })
                         .catch(() => { status.textContent = 'Request failed. Check the Jellyfin logs.'; });
+                });
+
+                // Library ownership. The sidecar stores the settings; this page reads and writes them through the
+                // plugin's /JellyfinShare/Libraries, which forwards to the sidecar's /plugin/v1/libraries.
+                const librariesUrl = () => ApiClient.getUrl('JellyfinShare/Libraries');
+                const librariesList = page.querySelector('#JellyfinShareLibraries');
+                const librariesStatus = page.querySelector('#JellyfinShareLibrariesStatus');
+                const saveButton = page.querySelector('#JellyfinShareLibrariesSave');
+                const modes = [
+                    ['auto', 'Automatic: the only user who can open it'],
+                    ['user', 'A specific user'],
+                    ['everyone', 'Everyone who can open it'],
+                    ['none', 'Nobody'],
+                ];
+                let revision = null;
+                let loading = 0;
+
+                const element = (tag, props = {}, children = []) => {
+                    const node = document.createElement(tag);
+                    Object.assign(node, props);
+                    node.append(...children);
+                    return node;
+                };
+                const names = users => users.length ? users.map(u => u.name).join(', ') : 'nobody';
+
+                // Turns a failed ApiClient.fetch (a Response) into the plugin's {code, message} error body.
+                const readError = async failure => {
+                    try {
+                        const body = await failure.json();
+                        if (body && typeof body.code === 'string') return { status: failure.status, ...body };
+                    } catch (e) { /* not JSON */ }
+                    return { status: failure && failure.status, code: 'request_failed', message: 'Request failed. Check the Jellyfin logs.' };
+                };
+                const describeError = error => {
+                    if (error.status === 404 && error.code === 'not_found') {
+                        return 'This sidecar does not support library settings. Update jellyfin-share to 2.0.0 or later.';
+                    }
+                    switch (error.code) {
+                        case 'plugin_not_configured':
+                            return 'Set the sidecar URL and plugin token above, save, then reload the libraries.';
+                        case 'sidecar_unavailable':
+                        case 'sidecar_timeout':
+                            return 'The sidecar cannot be reached. Use Test connection above for details.';
+                        default:
+                            return error.message;
+                    }
+                };
+
+                const renderLibrary = library => {
+                    const setting = library.setting || { mode: 'auto', receive: true };
+                    const id = 'JellyfinShareLibrary-' + library.id;
+                    const mode = element('select', { id: id + '-mode', className: 'emby-select-withcolor emby-select' },
+                        modes.map(([value, label]) => element('option', { value, textContent: label })));
+                    mode.value = setting.mode;
+                    const user = element('select', { id: id + '-user', className: 'emby-select-withcolor emby-select' },
+                        library.access.map(u => element('option', {
+                            value: u.id,
+                            textContent: u.allLibraries ? u.name + ' (access to all libraries)' : u.name,
+                        })));
+                    if (setting.userId && !library.access.some(u => u.id === setting.userId)) {
+                        // Keep a saved user who cannot open the library any more; the problems say why.
+                        user.prepend(element('option', { value: setting.userId, textContent: 'A user without access to this library' }));
+                    }
+                    if (setting.userId) user.value = setting.userId;
+                    const userContainer = element('div', { className: 'selectContainer' }, [
+                        element('label', { className: 'selectLabel', htmlFor: user.id, textContent: 'Owner' }), user]);
+                    const receive = element('input', { type: 'checkbox', id: id + '-receive', checked: setting.receive !== false });
+                    const showUser = () => { userContainer.hidden = mode.value !== 'user'; };
+                    mode.addEventListener('change', showUser);
+                    showUser();
+
+                    const node = element('div', { className: 'jfs-library' }, [
+                        element('h3', { textContent: library.name + (library.kind === 'series' ? ' (shows)' : ' (movies)') }),
+                        element('p', { className: 'jfs-locations', textContent: library.locations.join(', ') }),
+                        element('div', { className: 'jfs-fields' }, [
+                            element('div', { className: 'selectContainer' }, [
+                                element('label', { className: 'selectLabel', htmlFor: mode.id, textContent: 'Owners' }), mode]),
+                            userContainer,
+                            element('div', { className: 'checkboxContainer' }, [
+                                element('label', {}, [receive, element('span', { textContent: ' Receives shares' })])]),
+                        ]),
+                        element('p', { textContent: 'Can share now: ' + names(library.owners) + '.' }),
+                        element('p', { textContent: 'Receives shares for: ' + names(library.receivesFor) + '.' }),
+                    ]);
+                    if (library.problems.length) {
+                        node.append(element('ul', { className: 'jfs-problems' },
+                            library.problems.map(p => element('li', { textContent: p.message }))));
+                    }
+                    node.dataset.libraryId = library.id;
+                    node.readSetting = () => {
+                        const value = { mode: mode.value, receive: receive.checked };
+                        if (mode.value === 'user') value.userId = user.value;
+                        return value;
+                    };
+                    return node;
+                };
+
+                const showLibraries = data => {
+                    revision = data.revision;
+                    librariesList.replaceChildren(...data.libraries.map(renderLibrary));
+                    saveButton.disabled = false;
+                    if (!data.libraries.length) {
+                        librariesStatus.textContent = 'Jellyfin has no movie or series libraries.';
+                    }
+                };
+
+                const loadLibraries = (message = '') => {
+                    const request = ++loading;
+                    revision = null;
+                    saveButton.disabled = true;
+                    librariesStatus.textContent = 'Loading libraries…';
+                    return ApiClient.fetch({ url: librariesUrl(), type: 'GET', dataType: 'json' })
+                        .then(data => {
+                            if (request !== loading) return;
+                            librariesStatus.textContent = message;
+                            showLibraries(data);
+                        })
+                        .catch(async failure => {
+                            if (request !== loading) return;
+                            librariesList.replaceChildren();
+                            librariesStatus.textContent = describeError(await readError(failure));
+                        });
+                };
+
+                page.querySelector('#JellyfinShareLibrariesReload').addEventListener('click', () => loadLibraries());
+
+                page.querySelector('#JellyfinShareLibrariesForm').addEventListener('submit', event => {
+                    event.preventDefault();
+                    if (revision === null) return;
+                    const libraries = {};
+                    for (const node of librariesList.querySelectorAll('.jfs-library')) {
+                        const setting = node.readSetting();
+                        if (setting.mode === 'user' && !setting.userId) {
+                            librariesStatus.textContent = 'Choose the owner of every library set to a specific user.';
+                            return;
+                        }
+                        libraries[node.dataset.libraryId] = setting;
+                    }
+                    const request = ++loading;
+                    saveButton.disabled = true;
+                    librariesStatus.textContent = 'Saving…';
+                    ApiClient.fetch({
+                        url: librariesUrl(),
+                        type: 'PUT',
+                        data: JSON.stringify({ revision, libraries }),
+                        contentType: 'application/json',
+                        dataType: 'json',
+                    })
+                        .then(data => {
+                            if (request !== loading) return;
+                            librariesStatus.textContent = 'Library settings saved.';
+                            showLibraries(data);
+                        })
+                        .catch(async failure => {
+                            if (request !== loading) return;
+                            const error = await readError(failure);
+                            if (error.code === 'conflict') {
+                                loadLibraries('Another administrator changed the library settings in the meantime. '
+                                    + 'They are reloaded: check them and save again.');
+                                return;
+                            }
+                            librariesStatus.textContent = describeError(error);
+                            saveButton.disabled = false;
+                        });
                 });
             })();
         </script>

@@ -1,8 +1,10 @@
 using System;
 using System.Globalization;
+using System.IO;
 using System.Net.Http;
 using System.Net.Mime;
 using System.Security.Claims;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -18,7 +20,8 @@ namespace Jellyfin.Plugin.JellyfinShare.Api;
 /// Endpoints served by Jellyfin under /JellyfinShare.
 /// </summary>
 /// <remarks>
-/// Item routes forward to the sidecar's plugin API with the authenticated user's ID. Sidecar answers pass
+/// Item routes forward to the sidecar's plugin API with the authenticated user's ID; library routes are for
+/// administrators and carry no user. Sidecar answers pass
 /// through unchanged, including errors in the form <c>{"code": "...", "message": "..."}</c>. Failures on the
 /// plugin side use the same form, with the codes in <see cref="ErrorCodes"/>.
 /// </remarks>
@@ -31,6 +34,15 @@ public class JellyfinShareController : ControllerBase
     /// Claim that holds the Jellyfin user ID (Jellyfin.Api.Constants.InternalClaimTypes.UserId).
     /// </summary>
     private const string UserIdClaim = "Jellyfin-UserId";
+
+    private const string LibrariesPath = "libraries";
+
+    /// <summary>
+    /// Limit for the library settings body: far above any real number of libraries.
+    /// </summary>
+    private const int MaxLibrariesBodyBytes = 1024 * 1024;
+
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private readonly SidecarClient _sidecar;
     private readonly ILogger<JellyfinShareController> _logger;
@@ -139,7 +151,7 @@ public class JellyfinShareController : ControllerBase
     [HttpGet("Items/{itemId:guid}")]
     [Authorize]
     public Task<IActionResult> GetItem([FromRoute] Guid itemId, CancellationToken cancellationToken)
-        => Forward(HttpMethod.Get, ItemPath(itemId), SidecarClient.ReadTimeout, cancellationToken);
+        => ForwardAsUser(HttpMethod.Get, ItemPath(itemId), SidecarClient.ReadTimeout, cancellationToken);
 
     /// <summary>
     /// Shares an item owned by the current user with another user.
@@ -151,7 +163,7 @@ public class JellyfinShareController : ControllerBase
     [HttpPut("Items/{itemId:guid}/Shares/{recipientId:guid}")]
     [Authorize]
     public Task<IActionResult> Share([FromRoute] Guid itemId, [FromRoute] Guid recipientId, CancellationToken cancellationToken)
-        => Forward(HttpMethod.Put, SharePath(itemId, recipientId), SidecarClient.ChangeTimeout, cancellationToken);
+        => ForwardAsUser(HttpMethod.Put, SharePath(itemId, recipientId), SidecarClient.ChangeTimeout, cancellationToken);
 
     /// <summary>
     /// Removes a share of an item owned by the current user.
@@ -163,7 +175,72 @@ public class JellyfinShareController : ControllerBase
     [HttpDelete("Items/{itemId:guid}/Shares/{recipientId:guid}")]
     [Authorize]
     public Task<IActionResult> Unshare([FromRoute] Guid itemId, [FromRoute] Guid recipientId, CancellationToken cancellationToken)
-        => Forward(HttpMethod.Delete, SharePath(itemId, recipientId), SidecarClient.ChangeTimeout, cancellationToken);
+        => ForwardAsUser(HttpMethod.Delete, SharePath(itemId, recipientId), SidecarClient.ChangeTimeout, cancellationToken);
+
+    /// <summary>
+    /// Gets the movie and series libraries with their ownership settings, owners, receivers and problems.
+    /// </summary>
+    /// <remarks>
+    /// The sidecar stores the settings; the plugin keeps no copy. A <c>404 not_found</c> means a sidecar that
+    /// predates library settings.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The libraries from the sidecar, or an error.</returns>
+    [HttpGet("Libraries")]
+    [Authorize(Policy = "RequiresElevation")]
+    public Task<IActionResult> GetLibraries(CancellationToken cancellationToken)
+        => Forward(HttpMethod.Get, LibrariesPath, null, null, SidecarClient.ReadTimeout, cancellationToken);
+
+    /// <summary>
+    /// Replaces the library ownership settings.
+    /// </summary>
+    /// <remarks>
+    /// The JSON body, <c>{"revision": n, "libraries": {"id": {"mode": ..., "userId": ..., "receive": ...}}}</c>,
+    /// is forwarded unchanged; the sidecar validates it. A stale revision answers <c>409 conflict</c>.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The libraries after the change, as for <see cref="GetLibraries"/>, or an error.</returns>
+    [HttpPut("Libraries")]
+    [Authorize(Policy = "RequiresElevation")]
+    [Consumes(MediaTypeNames.Application.Json)]
+    public async Task<IActionResult> PutLibraries(CancellationToken cancellationToken)
+    {
+        if (Request.ContentLength > MaxLibrariesBodyBytes)
+        {
+            return TooLarge();
+        }
+
+        using var buffer = new MemoryStream();
+        var chunk = new byte[16 * 1024];
+        int read;
+        while ((read = await Request.Body.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            if (buffer.Length + read > MaxLibrariesBodyBytes)
+            {
+                return TooLarge();
+            }
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        string body;
+        try
+        {
+            body = StrictUtf8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+        }
+        catch (DecoderFallbackException)
+        {
+            return Error(StatusCodes.Status400BadRequest, ErrorCodes.InvalidRequest, "The library settings are not valid UTF-8.");
+        }
+
+        return await Forward(HttpMethod.Put, LibrariesPath, null, body, SidecarClient.ChangeTimeout, cancellationToken)
+            .ConfigureAwait(false);
+
+        ObjectResult TooLarge() => Error(
+            StatusCodes.Status413PayloadTooLarge,
+            ErrorCodes.InvalidRequest,
+            "The library settings are too large.");
+    }
 
     private static string ItemPath(Guid itemId)
         => "items/" + itemId.ToString("N", CultureInfo.InvariantCulture);
@@ -174,21 +251,34 @@ public class JellyfinShareController : ControllerBase
     private static Guid? GetUserId(ClaimsPrincipal user)
         => Guid.TryParse(user.FindFirst(UserIdClaim)?.Value, out var id) && id != Guid.Empty ? id : null;
 
-    private async Task<IActionResult> Forward(HttpMethod method, string path, TimeSpan timeout, CancellationToken cancellationToken)
+    private Task<IActionResult> ForwardAsUser(HttpMethod method, string path, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        Response.Headers.CacheControl = "no-store";
-
         // API keys authenticate without a user; sharing always acts as a user.
         var userId = GetUserId(User);
         if (userId is null)
         {
-            return Error(StatusCodes.Status403Forbidden, ErrorCodes.UserRequired, "Sharing requires signing in as a Jellyfin user.");
+            Response.Headers.CacheControl = "no-store";
+            return Task.FromResult<IActionResult>(
+                Error(StatusCodes.Status403Forbidden, ErrorCodes.UserRequired, "Sharing requires signing in as a Jellyfin user."));
         }
+
+        return Forward(method, path, userId, null, timeout, cancellationToken);
+    }
+
+    private async Task<IActionResult> Forward(
+        HttpMethod method,
+        string path,
+        Guid? userId,
+        string? jsonBody,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "no-store";
 
         SidecarResponse response;
         try
         {
-            response = await _sidecar.SendAsync(method, path, userId, timeout, cancellationToken).ConfigureAwait(false);
+            response = await _sidecar.SendAsync(method, path, userId, jsonBody, timeout, cancellationToken).ConfigureAwait(false);
         }
         catch (SidecarException ex)
         {
@@ -263,6 +353,9 @@ public static class ErrorCodes
 
     /// <summary>The sidecar did not answer in time.</summary>
     public const string SidecarTimeout = "sidecar_timeout";
+
+    /// <summary>The request body could not be forwarded (too large, or not UTF-8). Same code as the sidecar's.</summary>
+    public const string InvalidRequest = "invalid_request";
 }
 
 /// <summary>

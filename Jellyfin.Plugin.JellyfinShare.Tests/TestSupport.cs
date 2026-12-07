@@ -46,7 +46,13 @@ internal static class TestPlugin
 /// <summary>
 /// A request as the fake handler saw it.
 /// </summary>
-internal sealed record SeenRequest(HttpMethod Method, Uri Uri, string? Authorization, string? UserId);
+internal sealed record SeenRequest(
+    HttpMethod Method,
+    Uri Uri,
+    string? Authorization,
+    string? UserId,
+    string? ContentType = null,
+    string? Body = null);
 
 /// <summary>
 /// Answers HTTP requests with a function and records them.
@@ -77,18 +83,21 @@ internal sealed class FakeSidecar : HttpMessageHandler, IHttpClientFactory
 
     public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
 
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        var body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
         lock (_requests)
         {
             _requests.Add(new SeenRequest(
                 request.Method,
                 request.RequestUri!,
                 request.Headers.Authorization?.ToString(),
-                request.Headers.TryGetValues("X-Jellyfin-User-Id", out var values) ? values.Single() : null));
+                request.Headers.TryGetValues("X-Jellyfin-User-Id", out var values) ? values.Single() : null,
+                request.Content?.Headers.ContentType?.ToString(),
+                body));
         }
 
-        return Respond(request, cancellationToken);
+        return await Respond(request, cancellationToken);
     }
 }
 

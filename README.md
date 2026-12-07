@@ -2,6 +2,8 @@
 
 The Jellyfin Share plugin lets Jellyfin users share movies and series from their personal library with other users, straight from Jellyfin Web. It works together with the [jellyfin-share](https://github.com/T0ls/jellyfin-share) sidecar: the plugin integrates sharing into Jellyfin, while the sidecar remains the only component with write access to media and performs the filesystem operations, so Jellyfin can keep its media mounts read-only.
 
+Since jellyfin-share 2.0.0 the plugin is the only way to use it: the sidecar's session-token API under `/jellyfin-share/api/` and the reverse proxy in front of Jellyfin are gone. The sidecar still serves the Web client, `/jellyfin-share/client.js`, which the plugin loads into Jellyfin Web.
+
 <p align="center">
   <img src="https://img.shields.io/github/last-commit/T0ls/jellyfin-share-plugin/master?logo=semantic-release&logoColor=white&label=Last%20Updated&labelColor=black&color=AA5CC3&cacheSeconds=3600" alt="Last Updated">
   <img src="https://img.shields.io/github/v/release/T0ls/jellyfin-share-plugin?logo=github&label=Release&labelColor=black&color=00A4DC&cacheSeconds=3600" alt="Latest Release">
@@ -19,12 +21,13 @@ The Jellyfin Share plugin lets Jellyfin users share movies and series from their
 - a **Test connection** button, backed by `GET /JellyfinShare/Status` (administrators only), which checks the token against the sidecar's plugin API and reports whether the sidecar is ready;
 - sharing endpoints served by Jellyfin itself, described below, which the Web client uses;
 - automatic loading of the Web client, served through Jellyfin: no loader script to paste and no reverse proxy;
-- immediate sidecar updates when users, their library access, or libraries change.
+- immediate sidecar updates when users, their library access, or libraries change;
+- **Library ownership** settings: who can share from each movie and series library, and which libraries receive shares.
 
 ## Requirements
 
 - Jellyfin 12.4 or later
-- A running jellyfin-share sidecar reachable from the Jellyfin server
+- A running jellyfin-share sidecar reachable from the Jellyfin server, version 2.0.0 or later. With 1.x sidecars sharing works, but the library ownership settings are unavailable
 
 ## Build
 
@@ -46,6 +49,8 @@ docker run --rm -v "$PWD":/src:z -w /src mcr.microsoft.com/dotnet/sdk:10.0 dotne
 
 `tests/e2e/run.sh` runs the plugin against a real Jellyfin and sidecar in throwaway containers, without a reverse proxy: sharing through the API, the injected Web client, refresh notifications on user and library changes, and, when Chrome or Chromium and Node.js are installed, the sharing dialog in headless Chrome. It needs Docker, Python 3, and a jellyfin-share checkout (`SIDECAR_DIR`, by default `../jellyfin-share`). It uses host port 18096 (`PORT`) and removes its containers at exit.
 
+`tests/e2e/run-libraries.sh` tests the library ownership settings page in headless Chrome against `tests/e2e/fake_sidecar.py`, a stand-in that implements the plugin API's library routes on fixed users and libraries, including saves that conflict with another administrator's. It needs Docker and Python 3, and Chrome or Chromium and Node.js for the page.
+
 ## Install
 
 1. In **Dashboard → Plugins → Repositories**, add a repository with the URL `https://github.com/T0ls/jellyfin-share-plugin/releases/latest/download/manifest.json`.
@@ -56,10 +61,27 @@ Updates appear in the catalog like those of other plugins. Third-party plugins r
 
 ### Install manually
 
-1. Create `plugins/JellyfinShare_0.3.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
+1. Create `plugins/JellyfinShare_0.4.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
 2. Copy `Jellyfin.Plugin.JellyfinShare.dll` into it, readable by the Jellyfin user.
-3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.3.0.0`.
+3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.4.0.0`.
 4. Configure the plugin as in step 3 above.
+
+## Library ownership
+
+In **Dashboard → Plugins → Jellyfin Share → Library ownership**, an administrator chooses for each movie and series library:
+
+- **Owners**, the users who can share its items:
+  - **Automatic** (the default): the only user who can open the library, if exactly one can. Users with access to all libraries do not count. Suits one personal library per user;
+  - **A specific user**, chosen among the users who can open the library, including those with access to all libraries;
+  - **Everyone who can open it**;
+  - **Nobody**.
+- **Receives shares**: whether shares can go into the library. A share goes into a library of the same kind that the recipient can open and that receives shares, the one the fewest users can open. Everyone who can open that library sees the shared item.
+
+Users who can already open an item's library are not offered as recipients, and users with access to all libraries never receive shares.
+
+The page also shows who can share from each library now, whose shares land in it, and any problem that keeps a setting from applying, for example a chosen owner who lost access. Such a library has no owners until the problem is fixed: it never falls back to a broader setting. Shares already made stay in place when ownership changes.
+
+The sidecar stores the settings, by Jellyfin ID, so renaming users or libraries changes nothing; the plugin keeps no copy. Changes apply at once. If another administrator saved in the meantime, the page says so and reloads the settings, to be checked and saved again.
 
 ## Web client
 
@@ -67,9 +89,9 @@ With **Load the sharing client in Jellyfin Web** enabled (the default), the plug
 
 `GET /JellyfinShare/client.js` is public, like the rest of Jellyfin Web, because the page loads it before sign-in. The plugin fetches it from the sidecar's `/jellyfin-share/client.js` over the internal network on each request, so the sidecar keeps the only copy and updating the sidecar updates the client. If the sidecar is unreachable, the route answers 502 and the log says why.
 
-The reverse proxy for `/jellyfin-share/*` is no longer needed: Jellyfin can be reached directly, and the sidecar only needs to be reachable from Jellyfin.
+No reverse proxy is involved: Jellyfin can be reached directly, and the sidecar only needs to be reachable from Jellyfin. The client calls only the plugin's endpoints.
 
-If you loaded the client another way before, with JavaScript Injector or a patched `index.html`, remove that method. A second copy is harmless, since the client ignores it, but the old methods depend on the proxy.
+If you loaded the client another way before, with JavaScript Injector or a patched `index.html`, remove that method and the reverse proxy for `/jellyfin-share/*`. A second copy of the client is harmless, since the client ignores it.
 
 The plugin works alongside other plugins that modify `index.html`, such as File Transformation and JavaScript Injector.
 
@@ -81,21 +103,23 @@ Sidecars without this route keep working with the 5-minute re-read; the plugin l
 
 ## Sidecar token
 
-The plugin authenticates the Jellyfin user and passes the verified user ID to the sidecar, which trusts it because the request carries a shared token. Generate one, for example with `openssl rand -hex 32`, and set the same value as `PLUGIN_TOKEN` on the sidecar and as **Plugin token** in the plugin settings. Anyone with the token can act as any user towards the sidecar: keep the sidecar on the internal network and do not publish its port.
+The plugin authenticates the Jellyfin user and passes the verified user ID to the sidecar, which trusts it because the request carries a shared token. Generate one, for example with `openssl rand -hex 32`, and set the same value as `PLUGIN_TOKEN` on the sidecar and as **Plugin token** in the plugin settings. Anyone with the token can act as any user towards the sidecar and change library settings: keep the sidecar on the internal network and do not publish its port.
 
 ## Endpoints
 
-Item endpoints require a signed-in Jellyfin user (API keys are rejected with `user_required`). IDs are Jellyfin GUIDs.
+Item endpoints require a signed-in Jellyfin user (API keys are rejected with `user_required`). Library and status endpoints require a Jellyfin administrator. IDs are Jellyfin GUIDs.
 
 | Route | Purpose |
 |---|---|
 | `GET /JellyfinShare/Items/{itemId}` | Share state of an item the user owns |
 | `PUT /JellyfinShare/Items/{itemId}/Shares/{recipientId}` | Share the item with a user |
 | `DELETE /JellyfinShare/Items/{itemId}/Shares/{recipientId}` | Remove the share |
+| `GET /JellyfinShare/Libraries` | Library ownership settings, with owners, receivers and problems. Administrators only |
+| `PUT /JellyfinShare/Libraries` | Replace the library ownership settings. JSON body, as the plugin API describes. Administrators only |
 | `GET /JellyfinShare/Status` | Connection check, administrators only |
 | `GET /JellyfinShare/client.js` | The Web client, forwarded from the sidecar. Public |
 
-Item endpoints forward to the sidecar's [plugin API](https://github.com/T0ls/jellyfin-share/blob/master/docs/plugin-api.md) and return its responses and error codes unchanged. Errors raised by the plugin itself use the same `{"code", "message"}` body:
+Item and library endpoints forward to the sidecar's [plugin API](https://github.com/T0ls/jellyfin-share/blob/master/docs/plugin-api.md) and return its responses and error codes unchanged. Errors raised by the plugin itself use the same `{"code", "message"}` body:
 
 | HTTP | `code` | Meaning |
 |---|---|---|
@@ -103,6 +127,9 @@ Item endpoints forward to the sidecar's [plugin API](https://github.com/T0ls/jel
 | 503 | `plugin_not_configured` | The sidecar URL or token is missing or invalid, or the sidecar rejected the token |
 | 502 | `sidecar_unavailable` | The sidecar cannot be reached or did not answer with JSON |
 | 504 | `sidecar_timeout` | The sidecar did not answer in time (15 seconds for reads, 120 for changes). A change may still complete |
+| 400, 413 | `invalid_request` | `PUT /JellyfinShare/Libraries` only: the body is not UTF-8 or exceeds 1 MB. Other malformed bodies get the sidecar's `400 invalid_request` |
+
+A sidecar older than 2.0.0 answers the library endpoints with `404 not_found`; the settings page then asks to update it.
 
 The details of plugin-side failures are in the Jellyfin log, prefixed with `Jellyfin Share:`.
 

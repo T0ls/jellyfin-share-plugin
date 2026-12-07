@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.JellyfinShare.Configuration;
@@ -42,7 +43,7 @@ public class SidecarClient
     }
 
     /// <summary>
-    /// Sends a request to the plugin API and reads the whole response.
+    /// Sends a request without a body to the plugin API and reads the whole response.
     /// </summary>
     /// <param name="method">HTTP method.</param>
     /// <param name="relativePath">Path below /plugin/v1/, built only from fixed segments and formatted GUIDs.</param>
@@ -51,10 +52,30 @@ public class SidecarClient
     /// <param name="cancellationToken">Cancels the request.</param>
     /// <returns>The sidecar's answer.</returns>
     /// <exception cref="SidecarException">The plugin is not configured, or the sidecar cannot be reached in time.</exception>
+    public Task<SidecarResponse> SendAsync(
+        HttpMethod method,
+        string relativePath,
+        Guid? userId,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+        => SendAsync(method, relativePath, userId, null, timeout, cancellationToken);
+
+    /// <summary>
+    /// Sends a request to the plugin API and reads the whole response.
+    /// </summary>
+    /// <param name="method">HTTP method.</param>
+    /// <param name="relativePath">Path below /plugin/v1/, built only from fixed segments and formatted GUIDs.</param>
+    /// <param name="userId">The authenticated Jellyfin user, for item routes.</param>
+    /// <param name="jsonBody">A JSON body, sent as is, or null for none.</param>
+    /// <param name="timeout">How long to wait for the sidecar.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The sidecar's answer.</returns>
+    /// <exception cref="SidecarException">The plugin is not configured, or the sidecar cannot be reached in time.</exception>
     public async Task<SidecarResponse> SendAsync(
         HttpMethod method,
         string relativePath,
         Guid? userId,
+        string? jsonBody,
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
@@ -74,6 +95,11 @@ public class SidecarClient
         if (userId is Guid id)
         {
             request.Headers.Add("X-Jellyfin-User-Id", id.ToString("N", CultureInfo.InvariantCulture));
+        }
+
+        if (jsonBody is not null)
+        {
+            request.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
         }
 
         using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

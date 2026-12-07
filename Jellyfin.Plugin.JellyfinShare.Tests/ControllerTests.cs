@@ -1,7 +1,9 @@
 using System.Net;
 using System.Security.Claims;
+using System.Text;
 using Jellyfin.Plugin.JellyfinShare.Api;
 using Jellyfin.Plugin.JellyfinShare.Sidecar;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -185,6 +187,95 @@ public class ControllerTests
         Assert.Equal("text/javascript; charset=utf-8", result.ContentType);
     }
 
+    [Fact]
+    public async Task ForwardsLibrariesReadWithoutUser()
+    {
+        const string Body = "{\"revision\":7,\"libraries\":[]}";
+        var controller = Controller();
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(HttpStatusCode.OK, Body));
+
+        var result = Assert.IsType<ContentResult>(await controller.GetLibraries(CancellationToken.None));
+
+        Assert.Equal((200, Body), (result.StatusCode, result.Content));
+        Assert.Equal("no-store", controller.Response.Headers.CacheControl.ToString());
+        var request = _sidecar.Requests.Single();
+        Assert.Equal(HttpMethod.Get, request.Method);
+        Assert.Equal("http://sidecar:8000/plugin/v1/libraries", request.Uri.ToString());
+        Assert.Null(request.UserId);
+        Assert.Null(request.Body);
+    }
+
+    [Fact]
+    public async Task ForwardsLibrarySettingsUnchanged()
+    {
+        // Not reformatted or validated: the sidecar checks the body and answers invalid_request itself.
+        const string Body = "{\"revision\": 7, \"libraries\": {\"11111111111111111111111111111111\": {\"mode\": \"user\", \"userId\": \"Ä\"}}}";
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(HttpStatusCode.OK, "{\"revision\":8,\"libraries\":[]}"));
+
+        var result = Assert.IsType<ContentResult>(await Controller(body: Body).PutLibraries(CancellationToken.None));
+
+        Assert.Equal((200, "{\"revision\":8,\"libraries\":[]}"), (result.StatusCode, result.Content));
+        var request = _sidecar.Requests.Single();
+        Assert.Equal(HttpMethod.Put, request.Method);
+        Assert.Equal("http://sidecar:8000/plugin/v1/libraries", request.Uri.ToString());
+        Assert.Equal("application/json; charset=utf-8", request.ContentType);
+        Assert.Equal(Body, request.Body);
+        Assert.Null(request.UserId);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Conflict, "{\"code\":\"conflict\",\"message\":\"The library settings changed\"}")]
+    [InlineData(HttpStatusCode.BadRequest, "{\"code\":\"invalid_request\",\"message\":\"Unknown mode\"}")]
+    [InlineData(HttpStatusCode.NotFound, "{\"code\":\"not_found\",\"message\":\"Not found\"}")]
+    public async Task PassesLibrarySettingsErrorsThrough(HttpStatusCode status, string body)
+    {
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(status, body));
+
+        var result = Assert.IsType<ContentResult>(await Controller(body: "{}").PutLibraries(CancellationToken.None));
+
+        Assert.Equal(((int)status, body), (result.StatusCode, result.Content));
+    }
+
+    [Fact]
+    public async Task LibrariesTurnSidecar401Into503()
+    {
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(HttpStatusCode.Unauthorized, "{\"code\":\"unauthorized\"}"));
+
+        AssertError(await Controller().GetLibraries(CancellationToken.None), 503, ErrorCodes.NotConfigured);
+    }
+
+    [Fact]
+    public async Task RejectsOversizedLibrarySettings()
+    {
+        var body = "{\"revision\":1,\"x\":\"" + new string('a', 1024 * 1024) + "\"}";
+
+        AssertError(await Controller(body: body).PutLibraries(CancellationToken.None), 413, ErrorCodes.InvalidRequest);
+        AssertError(await Controller(body: body, sendLength: false).PutLibraries(CancellationToken.None), 413, ErrorCodes.InvalidRequest);
+        Assert.Empty(_sidecar.Requests);
+    }
+
+    [Fact]
+    public async Task RejectsLibrarySettingsThatAreNotUtf8()
+    {
+        var controller = Controller();
+        controller.Request.Body = new MemoryStream([0x7b, 0xff, 0x7d]);
+
+        AssertError(await controller.PutLibraries(CancellationToken.None), 400, ErrorCodes.InvalidRequest);
+        Assert.Empty(_sidecar.Requests);
+    }
+
+    [Theory]
+    [InlineData(nameof(JellyfinShareController.GetStatus))]
+    [InlineData(nameof(JellyfinShareController.GetLibraries))]
+    [InlineData(nameof(JellyfinShareController.PutLibraries))]
+    public void AdministrativeRoutesRequireElevation(string action)
+    {
+        var attribute = typeof(JellyfinShareController).GetMethod(action)!
+            .GetCustomAttributes(typeof(AuthorizeAttribute), false).Cast<AuthorizeAttribute>().Single();
+
+        Assert.Equal("RequiresElevation", attribute.Policy);
+    }
+
     private static void AssertError(IActionResult result, int status, string code)
     {
         var error = Assert.IsType<ObjectResult>(result);
@@ -192,15 +283,21 @@ public class ControllerTests
         Assert.Equal(code, Assert.IsType<ShareError>(error.Value).Code);
     }
 
-    private JellyfinShareController Controller(bool signedIn = true)
+    private JellyfinShareController Controller(bool signedIn = true, string? body = null, bool sendLength = true)
     {
         Claim[] claims = signedIn ? [new Claim("Jellyfin-UserId", User.ToString())] : [];
+        var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "Test")) };
+        if (body is not null)
+        {
+            var bytes = Encoding.UTF8.GetBytes(body);
+            context.Request.Body = new MemoryStream(bytes);
+            context.Request.ContentLength = sendLength ? bytes.Length : null;
+            context.Request.ContentType = "application/json";
+        }
+
         return new JellyfinShareController(new SidecarClient(_sidecar), NullLogger<JellyfinShareController>.Instance)
         {
-            ControllerContext = new ControllerContext
-            {
-                HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "Test")) },
-            },
+            ControllerContext = new ControllerContext { HttpContext = context },
         };
     }
 }

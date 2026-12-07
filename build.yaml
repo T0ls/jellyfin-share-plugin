@@ -1,7 +1,7 @@
 # Metadata for packaging with jprm (https://github.com/oddstr13/jellyfin-plugin-repository-manager).
 name: "Jellyfin Share"
 guid: "6462b145-a660-4ca1-befb-dc8eaf087c9c"
-version: "0.3.0.0"
+version: "0.4.0.0"
 targetAbi: "12.4.0.0"
 framework: "net10.0"
 overview: "Share movies and series between personal libraries"
@@ -15,6 +15,8 @@ imageUrl: "https://raw.githubusercontent.com/T0ls/jellyfin-share-plugin/master/i
 artifacts:
   - "Jellyfin.Plugin.JellyfinShare.dll"
 changelog: >
-  Tell the sidecar right away when users, their library access, or libraries
-  change, instead of waiting for its 5-minute re-read. Needs a sidecar with
-  POST /plugin/v1/refresh; older sidecars keep the periodic re-read.
+  Add library ownership settings: for each movie and series library, choose
+  who can share its items (automatically its only user, a specific user,
+  everyone who can open it, or nobody) and whether it receives shares. The
+  sidecar stores the settings. Needs jellyfin-share 2.0.0, which makes the
+  plugin required. Also fixes the Test connection message.
