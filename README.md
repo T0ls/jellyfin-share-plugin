@@ -4,12 +4,13 @@ Jellyfin plugin for [jellyfin-share](https://github.com/T0ls/jellyfin-share). Th
 
 **Status: early setup.** The plugin currently provides:
 
-- a **Sidecar URL** setting in **Dashboard → Plugins → Jellyfin Share**;
-- a **Test connection** button, backed by `GET /JellyfinShare/Status` (administrators only), which calls the sidecar's `/health` endpoint.
+- **Sidecar URL** and **Plugin token** settings in **Dashboard → Plugins → Jellyfin Share**;
+- a **Test connection** button, backed by `GET /JellyfinShare/Status` (administrators only), which checks the token against the sidecar's plugin API and reports whether the sidecar is ready;
+- sharing endpoints served by Jellyfin itself, described below. The Web client does not use them yet: it still calls the sidecar through the reverse proxy.
 
 Planned:
 
-- serving the sharing endpoints from Jellyfin itself, which removes the reverse proxy;
+- switching the Web client to the plugin endpoints, which removes the reverse proxy;
 - injecting the Web client without a manual loader script;
 - reacting to Jellyfin library events instead of polling.
 
@@ -33,9 +34,35 @@ The plugin is `Jellyfin.Plugin.JellyfinShare/bin/Release/net10.0/Jellyfin.Plugin
 1. Create `plugins/JellyfinShare_0.1.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
 2. Copy `Jellyfin.Plugin.JellyfinShare.dll` into it, readable by the Jellyfin user.
 3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.1.0.0`.
-4. In **Dashboard → Plugins → Jellyfin Share**, set the sidecar URL, for example `http://jellyfin-share:8000`, save, and select **Test connection**.
+4. In **Dashboard → Plugins → Jellyfin Share**, set the sidecar URL, for example `http://jellyfin-share:8000`, and the plugin token (see below), save, and select **Test connection**.
 
 Third-party plugins run with the full privileges of the Jellyfin server.
+
+## Sidecar token
+
+The plugin authenticates the Jellyfin user and passes the verified user ID to the sidecar, which trusts it because the request carries a shared token. Generate one, for example with `openssl rand -hex 32`, and set the same value as `PLUGIN_TOKEN` on the sidecar and as **Plugin token** in the plugin settings. Anyone with the token can act as any user towards the sidecar: keep the sidecar on the internal network and do not publish its port.
+
+## Endpoints
+
+Item endpoints require a signed-in Jellyfin user (API keys are rejected with `user_required`). IDs are Jellyfin GUIDs.
+
+| Route | Purpose |
+|---|---|
+| `GET /JellyfinShare/Items/{itemId}` | Share state of an item the user owns |
+| `PUT /JellyfinShare/Items/{itemId}/Shares/{recipientId}` | Share the item with a user |
+| `DELETE /JellyfinShare/Items/{itemId}/Shares/{recipientId}` | Remove the share |
+| `GET /JellyfinShare/Status` | Connection check, administrators only |
+
+Item endpoints forward to the sidecar's [plugin API](https://github.com/T0ls/jellyfin-share/blob/master/docs/plugin-api.md) and return its responses and error codes unchanged. Errors raised by the plugin itself use the same `{"code", "message"}` body:
+
+| HTTP | `code` | Meaning |
+|---|---|---|
+| 403 | `user_required` | The request was not made as a Jellyfin user |
+| 503 | `plugin_not_configured` | The sidecar URL or token is missing or invalid, or the sidecar rejected the token |
+| 502 | `sidecar_unavailable` | The sidecar cannot be reached or did not answer with JSON |
+| 504 | `sidecar_timeout` | The sidecar did not answer in time (15 seconds for reads, 120 for changes). A change may still complete |
+
+The details of plugin-side failures are in the Jellyfin log, prefixed with `Jellyfin Share:`.
 
 ## Compatibility
 

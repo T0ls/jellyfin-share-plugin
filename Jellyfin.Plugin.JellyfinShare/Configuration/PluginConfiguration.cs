@@ -11,4 +11,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// Gets or sets the sidecar's internal base URL, as reached from the Jellyfin server.
     /// </summary>
     public string SidecarUrl { get; set; } = "http://jellyfin-share:8000";
+
+    /// <summary>
+    /// Gets or sets the token shared with the sidecar, equal to its PLUGIN_TOKEN.
+    /// </summary>
+    public string PluginToken { get; set; } = string.Empty;
 }

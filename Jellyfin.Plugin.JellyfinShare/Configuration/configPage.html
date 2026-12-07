@@ -14,6 +14,11 @@
                         <input id="SidecarUrl" name="SidecarUrl" type="url" is="emby-input" required />
                         <div class="fieldDescription">Internal address of the jellyfin-share sidecar, as reached from the Jellyfin server, for example http://jellyfin-share:8000.</div>
                     </div>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="PluginToken">Plugin token</label>
+                        <input id="PluginToken" name="PluginToken" type="password" is="emby-input" autocomplete="off" minlength="32" maxlength="512" pattern="[A-Za-z0-9._~+/=\-]+" required />
+                        <div class="fieldDescription">The sidecar's PLUGIN_TOKEN: 32 to 512 characters from A-Z, a-z, 0-9 and . _ ~ + / = -. Generate one with <code>openssl rand -hex 32</code>.</div>
+                    </div>
                     <div>
                         <button is="emby-button" type="submit" class="raised button-submit block emby-button">
                             <span>Save</span>
@@ -36,6 +41,7 @@
                     Dashboard.showLoadingMsg();
                     ApiClient.getPluginConfiguration(pluginId).then(config => {
                         page.querySelector('#SidecarUrl').value = config.SidecarUrl;
+                        page.querySelector('#PluginToken').value = config.PluginToken;
                         Dashboard.hideLoadingMsg();
                     });
                 });
@@ -45,6 +51,7 @@
                     Dashboard.showLoadingMsg();
                     ApiClient.getPluginConfiguration(pluginId).then(config => {
                         config.SidecarUrl = page.querySelector('#SidecarUrl').value.trim();
+                        config.PluginToken = page.querySelector('#PluginToken').value.trim();
                         ApiClient.updatePluginConfiguration(pluginId, config).then(Dashboard.processPluginConfigurationUpdateResult);
                     });
                 });
@@ -52,7 +59,11 @@
                 page.querySelector('#JellyfinShareTest').addEventListener('click', () => {
                     status.textContent = 'Testing…';
                     ApiClient.fetch({ url: ApiClient.getUrl('JellyfinShare/Status'), type: 'GET', dataType: 'json' })
-                        .then(result => { status.textContent = result.Reachable ? 'Sidecar reachable.' : `Sidecar not reachable: ${result.Error}`; })
+                        .then(result => {
+                            status.textContent = result.Ready
+                                ? `Connected to the sidecar (plugin API v${result.ApiVersion}).`
+                                : `${result.Reachable ? 'Sidecar reachable, but not ready' : 'Sidecar not reachable'}: ${result.Error}`;
+                        })
                         .catch(() => { status.textContent = 'Request failed. Check the Jellyfin logs.'; });
                 });
             })();
