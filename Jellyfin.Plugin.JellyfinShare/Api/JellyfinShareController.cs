@@ -383,6 +383,9 @@ public static class ErrorCodes
 
     /// <summary>The request body could not be forwarded (too large, or not UTF-8). Same code as the sidecar's.</summary>
     public const string InvalidRequest = "invalid_request";
+
+    /// <summary>A Jellyfin request would delete files of an item shared through a symlink, that is, the owner's files.</summary>
+    public const string SharedItemProtected = "shared_item_protected";
 }
 
 /// <summary>

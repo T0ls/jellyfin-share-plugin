@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I lea
 from e2e import call, check, login, request, PLUGIN_ID
 import e2e
 
-ALICE, BOB = "a" * 32, "b" * 32
+ALICE, BOB, GONE = "a" * 32, "b" * 32, "d" * 32
 FAMILY, MOVIES_ALICE, SHOWS_BOB = "1" * 32, "2" * 32, "3" * 32
 
 
@@ -89,6 +89,18 @@ def test(args):
     last = fake_state(args.sidecar_container)["puts"][-1]
     check("the body reaches the sidecar unchanged, without a user", last["body"] == raw and last["userId"] is None
           and last["contentType"].startswith("application/json"), json.dumps(last))
+
+    code, _, data = put(admin, {"revision": 2, "libraries": {MOVIES_ALICE: {"mode": "auto", "receive": False, "receiveFrom": [BOB]}}})
+    check("receiveFrom without receiving: 400 invalid_request from the sidecar",
+          code == 400 and (parsed(data) or {}).get("code") == "invalid_request", f"{code}")
+    # Leaves "Movies Alice" receiving only from a user who no longer exists, for the browser test.
+    code, _, data = put(admin, {"revision": 2, "libraries": {
+        SHOWS_BOB: {"mode": "user", "userId": ALICE}, MOVIES_ALICE: {"mode": "auto", "receiveFrom": [GONE]}}})
+    body = parsed(data) or {}
+    movies = next((l for l in body.get("libraries", []) if l["id"] == MOVIES_ALICE), {})
+    check("chosen senders are saved and reported", code == 200 and movies.get("setting", {}).get("receiveFrom") == [GONE]
+          and movies.get("receivesFor") == [] and [u["name"] for u in body.get("users", [])] == ["Admin", "Alice", "Bob"],
+          f"{code} {movies.get('setting')} {movies.get('receivesFor')}")
 
     sys.exit(1 if e2e.failures else 0)
 

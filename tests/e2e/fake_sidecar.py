@@ -69,16 +69,25 @@ def report(settings=None):
                 owners = [setting["userId"]]
         elif setting["mode"] == "everyone":
             owners = access
-        receives = normal if setting.get("receive", True) else []
+        receives = []
+        if setting.get("receive", True):
+            for recipient in normal:
+                senders = setting.get("receiveFrom")
+                if senders is None:
+                    receives.append({**user(recipient), "from": None})
+                elif any(u != recipient and u in USERS for u in senders):
+                    receives.append({**user(recipient), "from": [user(u) for u in sorted((u for u in senders if u != recipient and u in USERS),
+                                                                       key=lambda u: USERS[u]["name"])]})
         libraries.append({
             "id": library["id"], "name": library["name"], "kind": library["kind"], "locations": library["locations"],
             "setting": setting,
             "access": [{**user(u), "allLibraries": USERS[u]["allLibraries"]} for u in access],
             "owners": [user(u) for u in owners],
-            "receivesFor": [user(u) for u in receives],
+            "receivesFor": receives,
             "problems": problems,
         })
-    return {"revision": state["revision"], "libraries": libraries}
+    users = [user(u) for u in sorted(USERS, key=lambda u: USERS[u]["name"])]
+    return {"revision": state["revision"], "users": users, "libraries": libraries}
 
 
 def parse_settings(body, revision_required=True):
@@ -93,11 +102,16 @@ def parse_settings(body, revision_required=True):
     for key, value in data["libraries"].items():
         if not ID.match(key) or not isinstance(value, dict) or value.get("mode") not in MODES:
             raise ValueError(f"Malformed setting for {key}")
-        if set(value) - {"mode", "userId", "receive"} or not isinstance(value.get("receive", True), bool):
+        if set(value) - {"mode", "userId", "receive", "receiveFrom"} or not isinstance(value.get("receive", True), bool):
             raise ValueError(f"Unknown field in the setting for {key}")
         if (value["mode"] == "user") != ("userId" in value) or ("userId" in value and not ID.match(value["userId"])):
             raise ValueError(f"userId is required with mode user, and only then ({key})")
         setting = {"mode": value["mode"], "receive": value.get("receive", True)}
+        if "receiveFrom" in value:
+            senders = value["receiveFrom"]
+            if not setting["receive"] or not isinstance(senders, list) or not all(isinstance(u, str) and ID.match(u) for u in senders):
+                raise ValueError(f"receiveFrom must be a list of user IDs, with receive true ({key})")
+            setting["receiveFrom"] = sorted({u.replace("-", "").lower() for u in senders})
         if "userId" in value:
             setting["userId"] = value["userId"].replace("-", "").lower()
         settings[key.replace("-", "").lower()] = setting

@@ -2,6 +2,8 @@
 
 The Jellyfin Share plugin lets Jellyfin users share movies and series from their personal library with other users, straight from Jellyfin Web. It works together with the [jellyfin-share](https://github.com/T0ls/jellyfin-share) sidecar: the plugin integrates sharing into Jellyfin, while the sidecar remains the only component with write access to media and performs the filesystem operations, so Jellyfin can keep its media mounts read-only.
 
+Mounting media read-only for Jellyfin is recommended, not required. The plugin also protects setups where Jellyfin can write to media: see [Deletion protection](#deletion-protection).
+
 Since jellyfin-share 2.0.0 the plugin is the only way to use it: the sidecar's session-token API under `/jellyfin-share/api/` and the reverse proxy in front of Jellyfin are gone. The sidecar still serves the Web client, `/jellyfin-share/client.js`, which the plugin loads into Jellyfin Web.
 
 <p align="center">
@@ -27,7 +29,7 @@ Since jellyfin-share 2.0.0 the plugin is the only way to use it: the sidecar's s
 ## Requirements
 
 - Jellyfin 12.4 or later
-- A running jellyfin-share sidecar reachable from the Jellyfin server, version 2.0.0 or later. With 1.x sidecars sharing works, but the library ownership settings are unavailable. Previews of unsaved library settings need 2.1.0
+- A running jellyfin-share sidecar reachable from the Jellyfin server, version 2.0.0 or later. With 1.x sidecars sharing works, but the library ownership settings are unavailable. Previews of unsaved library settings need 2.1.0, and choosing whom a library receives shares from needs 2.2.0
 
 ## Build
 
@@ -49,6 +51,8 @@ docker run --rm -v "$PWD":/src:z -w /src mcr.microsoft.com/dotnet/sdk:10.0 dotne
 
 `tests/e2e/run.sh` runs the plugin against a real Jellyfin and sidecar in throwaway containers, without a reverse proxy: sharing through the API, the injected Web client, refresh notifications on user and library changes, and, when Chrome or Chromium and Node.js are installed, the sharing dialog in headless Chrome. It needs Docker, Python 3, and a jellyfin-share checkout (`SIDECAR_DIR`, by default `../jellyfin-share`). It uses host port 18096 (`PORT`) and removes its containers at exit.
 
+`tests/e2e/run-deletion.sh` runs Jellyfin with writable media and the sidecar from the jellyfin-share checkout, once with symlinks and once with hardlinks: deleting a symlink share in Jellyfin must be refused and leave the owner's files intact, while deleting a hardlink share only removes the recipient's copy.
+
 `tests/e2e/run-libraries.sh` tests the library ownership settings page in headless Chrome against `tests/e2e/fake_sidecar.py`, a stand-in that implements the plugin API's library routes on fixed users and libraries, including previews of unsaved settings and saves that conflict with another administrator's. It needs Docker and Python 3, and Chrome or Chromium and Node.js for the page.
 
 ## Install
@@ -61,9 +65,9 @@ Updates appear in the catalog like those of other plugins. Third-party plugins r
 
 ### Install manually
 
-1. Create `plugins/JellyfinShare_0.5.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
+1. Create `plugins/JellyfinShare_0.6.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
 2. Copy `Jellyfin.Plugin.JellyfinShare.dll` into it, readable by the Jellyfin user.
-3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.5.0.0`.
+3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.6.0.0`.
 4. Configure the plugin as in step 3 above.
 
 ## Library ownership
@@ -75,13 +79,28 @@ In **Dashboard → Plugins → Jellyfin Share → Library ownership**, an admini
   - **A specific user**, chosen among the users who can open the library, including those with access to all libraries;
   - **Everyone who can open it**;
   - **Nobody**.
-- **Receives shares**: whether shares can go into the library. A share goes into a library of the same kind that the recipient can open and that receives shares, the one the fewest users can open. Everyone who can open that library sees the shared item.
+- **Receives shares**: whether shares can go into the library.
+- **Receives shares from**: with receiving on, **Everyone** (the default) or only the users you tick. A removed or disabled user stays ticked until you untick them, and is ignored meanwhile. Ticking nobody receives from nobody.
+
+A share goes into a library of the same kind that the recipient can open and that receives shares from the user who shares, the one the fewest users can open. Shares from different users can therefore land in different libraries of the same recipient. Everyone who can open that library sees the shared item. The page shows, for each library, whose shares land in it, and from whom when that is not everyone, for example *Bob (from Alice)*.
 
 Users who can already open an item's library are not offered as recipients, and users with access to all libraries never receive shares.
 
 The page also shows who can share from each library now, whose shares land in it, and any problem that keeps a setting from applying, for example a chosen owner who lost access. While you change settings, these lines show the result after saving, in italics, before anything is saved (jellyfin-share 2.1.0 or later; with older sidecars, save to see the effect). Such a library has no owners until the problem is fixed: it never falls back to a broader setting. Shares already made stay in place when ownership changes.
 
 The sidecar stores the settings, by Jellyfin ID, so renaming users or libraries changes nothing; the plugin keeps no copy. Changes apply at once. If another administrator saved in the meantime, the page says so and reloads the settings, to be checked and saved again.
+
+## Deletion protection
+
+With symlinks (`LINK_MODE=symlink`, or `auto` across filesystems), a shared item in the recipient's library is a link into the owner's folder. If Jellyfin can write to media and a user may delete media, deleting such an item in Jellyfin would delete the owner's files through the link: for an episode or a season, Jellyfin deletes the files themselves, not the link.
+
+The plugin prevents that. It refuses, with `403 shared_item_protected`, every Jellyfin request that deletes the files of an item reached through a symlink share: deleting items (one or several), images, subtitles, and lyrics. It applies to every user, administrators included. The recipient sees an error and nothing is deleted; the owner can still unshare the item. Other actions on shared items, such as favorites or played state, are not affected.
+
+- **Recommended setup**: media read-only for Jellyfin. Deleting a shared item then fails in Jellyfin anyway, with symlinks and hardlinks alike, and the plugin's check is an extra safeguard.
+- **Hardlinks**: deleting a shared item removes only the recipient's copy; the owner's files are not touched, so the plugin allows it. The sidecar still lists the share until the owner unshares it.
+- **Writable media and symlinks**: deletions are blocked, but Jellyfin can still write into the owner's folders through the links, for example NFO files, artwork, trickplay images, or downloaded subtitles saved next to media. Turn those options off in every library, or mount media read-only.
+
+The plugin recognizes a symlink share by the `.jellyfin-share` file the sidecar keeps in every library folder that receives shares: a symlink directly in such a folder is a share. Both rules are part of the plugin API's filesystem conventions, which change only with a new major version. It only reads file attributes for this check and never writes to media. Deletions that do not go through Jellyfin's API, such as another plugin deleting items on its own, are not covered.
 
 ## Web client
 
@@ -129,6 +148,8 @@ Item and library endpoints forward to the sidecar's [plugin API](https://github.
 | 502 | `sidecar_unavailable` | The sidecar cannot be reached or did not answer with JSON |
 | 504 | `sidecar_timeout` | The sidecar did not answer in time (15 seconds for reads, 120 for changes). A change may still complete |
 | 400, 413 | `invalid_request` | `PUT /JellyfinShare/Libraries` and `POST /JellyfinShare/Libraries/Preview` only: the body is not UTF-8 or exceeds 1 MB. Other malformed bodies get the sidecar's `400 invalid_request` |
+
+Jellyfin's own endpoints that delete media files answer `403 shared_item_protected` for items shared through a symlink (see [Deletion protection](#deletion-protection)).
 
 A sidecar older than 2.0.0 answers the library endpoints with `404 not_found`; the settings page then asks to update it. A sidecar older than 2.1.0 answers previews with `404 not_found`; the page then asks to save to see the effect.
 

@@ -1,3 +1,4 @@
+using Jellyfin.Plugin.JellyfinShare.Protection;
 using Jellyfin.Plugin.JellyfinShare.Sidecar;
 using Jellyfin.Plugin.JellyfinShare.Web;
 using Jellyfin.Data.Events.Users;
@@ -5,6 +6,7 @@ using MediaBrowser.Controller;
 using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Jellyfin.Plugin.JellyfinShare;
@@ -26,5 +28,9 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddScoped<IEventConsumer<UserDeletedEventArgs>, UserChangeListener>();
         serviceCollection.AddScoped<IEventConsumer<UserUpdatedEventArgs>, UserChangeListener>();
         serviceCollection.AddTransient<IStartupFilter, WebClientInjectionStartupFilter>();
+
+        // Keep deletions in Jellyfin from reaching owners' files through symlink shares.
+        serviceCollection.AddSingleton<SharedItemDeletionGuard>();
+        serviceCollection.Configure<MvcOptions>(options => options.Filters.AddService<SharedItemDeletionGuard>());
     }
 }

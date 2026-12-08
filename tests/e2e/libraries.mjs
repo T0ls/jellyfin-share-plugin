@@ -44,6 +44,10 @@ const waitFor = async (expression, what, timeout = 30000) => {
     }
     throw new Error(`Timed out waiting for ${what}`);
 };
+// JSON with object keys sorted, to compare settings regardless of key order.
+const canonical = value => JSON.stringify(value, (_, v) => v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v);
+const A = 'a'.repeat(32), B = 'b'.repeat(32), C = 'c'.repeat(32), GONE = 'd'.repeat(32);
 const fakeState = () => JSON.parse(execFileSync('docker', ['exec', sidecar, 'python3', '-c',
     "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/test/state').read().decode())"]));
 
@@ -101,6 +105,19 @@ try {
     })()`));
     check('the owner list appears only for a specific user',
         await evaluate(`${library('Family Movies')}.querySelector('select[id$="-user"]').closest('.selectContainer').hidden`));
+    check('saved senders are shown, including a removed user', await evaluate(`(() => {
+        const l = ${library('Movies Alice')};
+        return l.querySelector('.jfs-from').value === 'some' && !l.querySelector('.jfs-senders').hidden
+            && [...l.querySelectorAll('.jfs-sender')].map(b => b.value + ':' + b.checked).join('|')
+                === '${C}:false|${A}:false|${B}:false|${GONE}:true'
+            && l.querySelector('.jfs-senders').textContent.includes('Removed or disabled user');
+    })()`));
+    check('a library receiving from everyone hides the user list', await evaluate(`(() => {
+        const l = ${library('Family Movies')};
+        return l.querySelector('.jfs-from').value === 'all' && l.querySelector('.jfs-senders').hidden;
+    })()`));
+    check('a library receiving only from a removed user receives for nobody',
+        (await evaluate(summary('Movies Alice'))).includes('Receives shares for: Nobody.'), await evaluate(summary('Movies Alice')));
 
     // Family Movies: owned by Bob. Shows Bob: owned by Bob, receives no shares.
     const saved = JSON.stringify(fakeState().settings);
@@ -121,7 +138,7 @@ try {
         const user = l.querySelector('select[id$="-user"]');
         user.value = '${'b'.repeat(32)}';
         user.dispatchEvent(new Event('change'));
-        l.querySelector('input[type=checkbox]').click();
+        l.querySelector('.jfs-receive').click();
     })()`);
     await waitFor(`${summary('Shows Bob')}.includes('Receives shares for (after saving): Nobody.')`, 'the preview of receiving');
     let state = fakeState();
@@ -133,18 +150,26 @@ try {
     check('changed libraries are marked unsaved, others are not', await evaluate(unsaved('Family Movies'))
         && await evaluate(unsaved('Shows Bob')) && !(await evaluate(unsaved('Movies Alice'))));
     check('a library whose result does not change shows the current state',
-        (await evaluate(summary('Movies Alice'))) === 'Can share now: Alice. Receives shares for: Alice. ', await evaluate(summary('Movies Alice')));
+        (await evaluate(summary('Movies Alice'))) === 'Can share now: Alice. Receives shares for: Nobody. ', await evaluate(summary('Movies Alice')));
     check('the page says the changes are unsaved', (await evaluate(statusText)).startsWith('Unsaved changes.'), await evaluate(statusText));
+    check('turning receiving off hides the senders',
+        await evaluate(`${library('Shows Bob')}.querySelector('.jfs-from').closest('.selectContainer').hidden`));
+    await evaluate(`[...${library('Movies Alice')}.querySelectorAll('.jfs-sender')].find(b => b.value === '${B}').click()`);
+    await waitFor(`${summary('Movies Alice')}.includes('Receives shares for (after saving): Alice (from Bob).')`, 'the preview of a chosen sender');
+    check('choosing a sender previews whose shares land there', await evaluate(unsaved('Movies Alice')));
     await evaluate(`document.querySelector('${page} #JellyfinShareLibrariesSave').click()`);
     await waitFor(`${statusText} === 'Library settings saved.'`, 'the save');
     state = fakeState();
-    const b = 'b'.repeat(32);
-    check('the settings reach the sidecar', JSON.stringify(state.settings) === JSON.stringify({
-        ['1'.repeat(32)]: { mode: 'user', receive: true, userId: b },
-        ['3'.repeat(32)]: { mode: 'user', receive: false, userId: b },
+    const b = B;
+    check('the settings reach the sidecar', canonical(state.settings) === canonical({
+        ['1'.repeat(32)]: { mode: 'user', receive: true, userId: B },
+        ['2'.repeat(32)]: { mode: 'auto', receive: true, receiveFrom: [B, GONE] },
+        ['3'.repeat(32)]: { mode: 'user', receive: false, userId: B },
     }), JSON.stringify(state.settings));
     check('the page shows the result', (await evaluate(summary('Family Movies'))).includes('Can share now: Bob.')
-        && (await evaluate(summary('Shows Bob'))).includes('Receives shares for: Nobody.') && !(await evaluate(unsaved('Family Movies'))));
+        && (await evaluate(summary('Shows Bob'))).includes('Receives shares for: Nobody.')
+        && (await evaluate(summary('Movies Alice'))).includes('Receives shares for: Alice (from Bob).')
+        && !(await evaluate(unsaved('Family Movies'))));
 
     // Another administrator saves in the meantime.
     execFileSync('docker', ['exec', sidecar, 'python3', '-c',
@@ -153,7 +178,7 @@ try {
     await evaluate(`document.querySelector('${page} #JellyfinShareLibrariesSave').click()`);
     await waitFor(`${statusText}.startsWith('Another administrator changed')`, 'the conflict message');
     await waitFor(`${library('Movies Alice')}?.querySelector('select[id$="-mode"]').value === 'auto'`, 'the reload');
-    check('a conflicting save is refused and the page reloads', fakeState().settings['2'.repeat(32)] === undefined);
+    check('a conflicting save is refused and the page reloads', fakeState().settings['2'.repeat(32)]?.mode === 'auto');
     await setMode('Movies Alice', 'everyone');
     await evaluate(`document.querySelector('${page} #JellyfinShareLibrariesSave').click()`);
     await waitFor(`${statusText} === 'Library settings saved.'`, 'the second save');

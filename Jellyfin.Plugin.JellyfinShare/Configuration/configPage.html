@@ -20,7 +20,19 @@
             #JellyfinShareConfigPage .jfs-library-body { padding: 1.2em 1.2em 1em; }
             #JellyfinShareConfigPage .jfs-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(14em, 1fr)); gap: 0 1.5em; }
             #JellyfinShareConfigPage .jfs-fields .selectContainer { margin-bottom: 1.2em; }
-            #JellyfinShareConfigPage .jfs-library .checkboxContainer { margin-bottom: 1em; }
+            #JellyfinShareConfigPage .jfs-receive-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(14em, 1fr)); gap: 0 1.5em; align-items: center; }
+            #JellyfinShareConfigPage [hidden] { display: none !important; }
+            #JellyfinShareConfigPage .jfs-toggle { margin-bottom: 1.2em; }
+            #JellyfinShareConfigPage .jfs-switch { display: inline-flex; align-items: center; gap: 0.8em; cursor: pointer; }
+            #JellyfinShareConfigPage .jfs-switch input { appearance: none; -webkit-appearance: none; flex: none; position: relative; width: 2.6em; height: 1.4em; margin: 0; border-radius: 1em; background: rgba(128, 128, 128, 0.5); cursor: pointer; transition: background 0.2s ease; }
+            #JellyfinShareConfigPage .jfs-switch input::before { content: ""; position: absolute; top: 0.2em; left: 0.2em; width: 1em; height: 1em; border-radius: 50%; background: #fff; transition: transform 0.2s ease; }
+            #JellyfinShareConfigPage .jfs-switch input:checked { background: #00a4dc; }
+            #JellyfinShareConfigPage .jfs-switch input:checked::before { transform: translateX(1.2em); }
+            #JellyfinShareConfigPage .jfs-switch input:focus-visible { outline: 2px solid #00a4dc; outline-offset: 2px; }
+            #JellyfinShareConfigPage .jfs-receive-row .selectContainer { margin-bottom: 1.2em; }
+            #JellyfinShareConfigPage .jfs-senders { display: grid; grid-template-columns: repeat(auto-fill, minmax(11em, 1fr)); gap: 0.3em 1em; margin: -0.4em 0 1.2em; padding: 0.7em 0.9em; border-radius: 0.3em; background: rgba(128, 128, 128, 0.1); }
+            #JellyfinShareConfigPage .jfs-senders .checkboxContainer { margin: 0; }
+            #JellyfinShareConfigPage .jfs-senders-note { grid-column: 1 / -1; margin: 0 0 0.3em; opacity: 0.7; font-size: 0.9em; }
             #JellyfinShareConfigPage .jfs-summary { display: grid; grid-template-columns: max-content 1fr; gap: 0.4em 1.2em; margin: 0; padding-top: 0.9em; border-top: 1px solid rgba(128, 128, 128, 0.25); }
             #JellyfinShareConfigPage .jfs-summary dt { opacity: 0.7; }
             #JellyfinShareConfigPage .jfs-summary dd { margin: 0; }
@@ -70,9 +82,9 @@
                     <h2 class="sectionTitle">Library ownership</h2>
                     <p class="fieldDescription">
                         Owners can share the items of a movie or series library with other users. A share goes into a
-                        library of the same kind that receives shares and that the recipient can open. Users with
-                        access to all libraries never receive shares. Settings are stored by the sidecar and apply
-                        at once.
+                        library of the same kind that the recipient can open and that receives shares from the user
+                        who shares. Users with access to all libraries never receive shares. Settings are stored by
+                        the sidecar and apply at once.
                     </p>
                     <div id="JellyfinShareLibraries"></div>
                     <p id="JellyfinShareLibrariesStatus" role="status"></p>
@@ -145,6 +157,7 @@
                 ];
                 const previewDelay = 300;
                 let revision = null;
+                let senders = null;       // every enabled user, from sidecars that support receiveFrom (2.2.0)
                 let loading = 0;          // increases with every load and save, so late answers are ignored
                 let previewRequest = 0;   // the same for previews
                 let previewTimer = null;
@@ -158,6 +171,12 @@
                     return node;
                 };
                 const names = users => users.length ? users.map(u => u.name).join(', ') : 'Nobody';
+                // "Bob", or "Bob (from Alice, Samu)" when only some senders' shares land in the library for Bob.
+                const receiverNames = receivers => receivers.length
+                    ? receivers.map(r => Array.isArray(r.from) ? r.name + ' (from ' + names(r.from) + ')' : r.name).join(', ')
+                    : 'Nobody';
+                const senderKey = setting => setting.receive !== false && Array.isArray(setting.receiveFrom)
+                    ? [...setting.receiveFrom].sort().join(',') : null;
 
                 // Turns a failed ApiClient.fetch (a Response) into the plugin's {code, message} error body.
                 const readError = async failure => {
@@ -190,7 +209,7 @@
                     return template.content.firstElementChild;
                 };
                 const sameSetting = (a, b) => a.mode === b.mode && (a.receive !== false) === (b.receive !== false)
-                    && (a.mode !== 'user' || a.userId === b.userId);
+                    && (a.mode !== 'user' || a.userId === b.userId) && senderKey(a) === senderKey(b);
 
                 const renderLibrary = library => {
                     const saved = library.setting || { mode: 'auto', receive: true };
@@ -225,11 +244,48 @@
                     };
                     showUser();
 
-                    const receiveContainer = fromHtml('<div class="checkboxContainer"><label>'
-                        + '<input type="checkbox" is="emby-checkbox" class="jfs-receive" /><span>Receives shares</span></label></div>');
+                    const receiveContainer = fromHtml('<div class="jfs-toggle"><label class="jfs-switch">'
+                        + '<input type="checkbox" role="switch" class="jfs-receive" /><span>Receives shares</span></label></div>');
                     const receive = receiveContainer.querySelector('input');
                     receive.id = id + '-receive';
                     receive.checked = saved.receive !== false;
+
+                    // Senders: everyone, or chosen users. Sidecars before 2.2.0 send no users and take no receiveFrom.
+                    const fromContainer = fromHtml('<div class="selectContainer"><label class="selectLabel">Receives shares from</label>'
+                        + '<select is="emby-select" class="jfs-from"></select></div>');
+                    const from = fromContainer.querySelector('select');
+                    from.id = id + '-from';
+                    fromContainer.querySelector('label').htmlFor = from.id;
+                    from.append(element('option', { value: 'all', textContent: 'Everyone' }),
+                        element('option', { value: 'some', textContent: 'Only the users chosen below' }));
+                    const savedSenders = saved.receive !== false && Array.isArray(saved.receiveFrom) ? saved.receiveFrom : null;
+                    from.value = savedSenders ? 'some' : 'all';
+                    const senderList = element('div', { className: 'jfs-senders' }, [
+                        element('p', { className: 'jfs-senders-note', textContent: 'Shares from these users land in this library. With none chosen, it receives from nobody.' })]);
+                    const senderBoxes = [];
+                    const addSender = (senderId, label, checked) => {
+                        const box = fromHtml('<div class="checkboxContainer"><label>'
+                            + '<input type="checkbox" is="emby-checkbox" class="jfs-sender" /><span></span></label></div>');
+                        const input = box.querySelector('input');
+                        input.id = id + '-from-' + senderId;
+                        input.value = senderId;
+                        input.checked = checked;
+                        box.querySelector('span').textContent = label;
+                        senderBoxes.push(input);
+                        senderList.append(box);
+                    };
+                    for (const sender of senders || []) {
+                        addSender(sender.id, sender.name, !!savedSenders && savedSenders.includes(sender.id));
+                    }
+                    for (const senderId of savedSenders || []) {
+                        // Kept by the sidecar but ignored: the user was deleted or disabled.
+                        if (!(senders || []).some(u => u.id === senderId)) addSender(senderId, 'Removed or disabled user', true);
+                    }
+                    const showSenders = () => {
+                        fromContainer.hidden = !senders || !receive.checked;
+                        senderList.hidden = fromContainer.hidden || from.value !== 'some';
+                    };
+                    showSenders();
 
                     const unsaved = element('span', { className: 'jfs-badge jfs-badge-unsaved', textContent: 'Unsaved', hidden: true });
                     const ownersLabel = element('dt');
@@ -249,7 +305,8 @@
                         ]),
                         element('div', { className: 'jfs-library-body' }, [
                             element('div', { className: 'jfs-fields' }, [modeContainer, userContainer]),
-                            receiveContainer,
+                            element('div', { className: 'jfs-receive-row' }, [receiveContainer, fromContainer]),
+                            senderList,
                             element('dl', { className: 'jfs-summary' }, [ownersLabel, owners, receiversLabel, receivers]),
                             problems,
                         ]),
@@ -258,11 +315,15 @@
                     node.readSetting = () => {
                         const value = { mode: mode.value, receive: receive.checked };
                         if (mode.value === 'user') value.userId = user.value;
+                        if (senders && receive.checked && from.value === 'some') {
+                            value.receiveFrom = senderBoxes.filter(box => box.checked).map(box => box.value).sort();
+                        }
                         return value;
                     };
                     // Shows what the sidecar derives: as saved, or as a preview of unsaved changes. A preview that
                     // matches the saved result shows as the current state, since nothing changes for this library.
-                    const summary = result => JSON.stringify([result.owners.map(u => u.id), result.receivesFor.map(u => u.id),
+                    const summary = result => JSON.stringify([result.owners.map(u => u.id),
+                        result.receivesFor.map(u => [u.id, Array.isArray(u.from) ? u.from.map(f => f.id) : null]),
                         result.problems.map(p => p.code + ' ' + p.message)]);
                     const savedSummary = summary(library);
                     node.showResult = (result, preview) => {
@@ -271,14 +332,16 @@
                         ownersLabel.textContent = preview ? 'Can share (after saving)' : 'Can share now';
                         receiversLabel.textContent = preview ? 'Receives shares for (after saving)' : 'Receives shares for';
                         owners.textContent = names(result.owners);
-                        receivers.textContent = names(result.receivesFor);
+                        receivers.textContent = receiverNames(result.receivesFor);
                         problems.replaceChildren(...result.problems.map(p => element('li', { textContent: p.message })));
                         problems.hidden = !result.problems.length;
                     };
                     node.showResult(library, false);
                     const markUnsaved = () => { unsaved.hidden = sameSetting(node.readSetting(), saved); };
                     mode.addEventListener('change', showUser);
-                    for (const input of [mode, user, receive]) {
+                    receive.addEventListener('change', showSenders);
+                    from.addEventListener('change', showSenders);
+                    for (const input of [mode, user, receive, from, ...senderBoxes]) {
                         input.addEventListener('change', markUnsaved);
                         input.addEventListener('change', settingsChanged);
                     }
@@ -300,6 +363,7 @@
 
                 const showLibraries = data => {
                     revision = data.revision;
+                    senders = Array.isArray(data.users) ? data.users : null;
                     dirty = false;
                     librariesList.replaceChildren(...data.libraries.map(renderLibrary));
                     saveButton.disabled = false;

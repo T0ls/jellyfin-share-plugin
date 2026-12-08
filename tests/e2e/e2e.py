@@ -191,6 +191,17 @@ def test(args):
         check("administrator saves library settings", code == 200, f"{code} {body}")
         _, body = api("owner reads the share state", 200, "GET", f"/JellyfinShare/Items/{movie}", alice)
         check("a library that does not receive takes its user off the recipients", body and body["recipients"] == [], json.dumps(body))
+        code, body = put_libraries({bob_library: {"mode": "auto", "receiveFrom": [bob_id]}})
+        _, item = api("owner reads the share state", 200, "GET", f"/JellyfinShare/Items/{movie}", alice)
+        check("a library that receives only from other users is not offered to alice", code == 200 and item
+              and item["recipients"] == [] and "users" in body, f"{code} {json.dumps(item)}")
+        code, body = put_libraries({bob_library: {"mode": "auto", "receiveFrom": [alice_id]}})
+        bob_entry = next((l for l in body.get("libraries", []) if l["id"] == bob_library), {})
+        _, item = api("owner reads the share state", 200, "GET", f"/JellyfinShare/Items/{movie}", alice)
+        check("a library that receives from alice is offered, and says so", code == 200 and item
+              and [r["name"] for r in item["recipients"]] == ["bob"]
+              and bob_entry.get("receivesFor") == [{"id": bob_id, "name": "bob", "from": [{"id": alice_id, "name": "alice"}]}],
+              json.dumps(bob_entry.get("receivesFor")))
         code, _ = put_libraries({})
         check("library settings go back to the defaults", code == 200, f"{code}")
         code, _, raw = request(base, "PUT", "/JellyfinShare/Libraries", token=admin, raw=json.dumps(

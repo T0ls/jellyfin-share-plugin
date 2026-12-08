@@ -76,7 +76,7 @@ try {
 
     await evaluate(`document.querySelector('#jellyfin-share-control').click()`);
     const bobButton = `[...document.querySelectorAll('dialog li')]
-        .find(li => li.querySelector('span')?.textContent === 'bob')?.querySelector('button')`;
+        .find(li => (li.querySelector('.jfs-name') || li.querySelector('span'))?.textContent === 'bob')?.querySelector('button')`;
     await waitFor(`${bobButton}?.textContent === 'Share'`, 'bob in the dialog');
     check('the dialog lists bob', true);
 
