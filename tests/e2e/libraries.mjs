@@ -50,6 +50,14 @@ const fakeState = () => JSON.parse(execFileSync('docker', ['exec', sidecar, 'pyt
 const page = '#JellyfinShareConfigPage';
 const library = name => `[...document.querySelectorAll('${page} .jfs-library')].find(l => l.querySelector('h3').textContent.startsWith(${JSON.stringify(name)}))`;
 const text = name => `${library(name)}?.textContent`;
+// The summary of a library as "label: value. label: value.", for example "Can share now: Alice. Receives shares for: Alice."
+const summary = name => `(() => {
+    const items = [...(${library(name)}?.querySelector('.jfs-summary')?.children || [])];
+    let out = '';
+    for (let i = 0; i + 1 < items.length; i += 2) out += items[i].textContent + ': ' + items[i + 1].textContent + '. ';
+    return out;
+})()`;
+const unsaved = name => `!${library(name)}.querySelector('.jfs-badge-unsaved').hidden`;
 const statusText = `document.querySelector('${page} #JellyfinShareLibrariesStatus').textContent`;
 const setMode = (name, mode) => evaluate(`(() => {
     const select = ${library(name)}.querySelector('select[id$="-mode"]');
@@ -83,7 +91,7 @@ try {
         'the connection test');
     check('Test connection reports the sidecar', true);
     check('automatic ownership with several users is reported', (await evaluate(text('Family Movies'))).includes('2 users can open this library'));
-    check('the automatic owner is shown', (await evaluate(text('Movies Alice'))).includes('Can share now: Alice.'));
+    check('the automatic owner is shown', (await evaluate(summary('Movies Alice'))).includes('Can share now: Alice.'));
     check('a saved owner without access is kept and reported', await evaluate(`(() => {
         const l = ${library('Shows Bob')};
         const user = l.querySelector('select[id$="-user"]');
@@ -95,28 +103,48 @@ try {
         await evaluate(`${library('Family Movies')}.querySelector('select[id$="-user"]').closest('.selectContainer').hidden`));
 
     // Family Movies: owned by Bob. Shows Bob: owned by Bob, receives no shares.
+    const saved = JSON.stringify(fakeState().settings);
     await setMode('Family Movies', 'user');
     check('choosing a specific user shows the users who can open the library', await evaluate(`(() => {
         const user = ${library('Family Movies')}.querySelector('select[id$="-user"]');
         return !user.closest('.selectContainer').hidden
             && [...user.options].map(o => o.textContent).join('|') === 'Admin (access to all libraries)|Alice|Bob';
     })()`));
-    await evaluate(`${library('Family Movies')}.querySelector('select[id$="-user"]').value = '${'b'.repeat(32)}'`);
+    await evaluate(`(() => {
+        const user = ${library('Family Movies')}.querySelector('select[id$="-user"]');
+        user.value = '${'b'.repeat(32)}';
+        user.dispatchEvent(new Event('change'));
+    })()`);
+    await waitFor(`${summary('Family Movies')}.includes('Can share (after saving): Bob.')`, 'the preview of the new owner');
     await evaluate(`(() => {
         const l = ${library('Shows Bob')};
-        l.querySelector('select[id$="-user"]').value = '${'b'.repeat(32)}';
+        const user = l.querySelector('select[id$="-user"]');
+        user.value = '${'b'.repeat(32)}';
+        user.dispatchEvent(new Event('change'));
         l.querySelector('input[type=checkbox]').click();
     })()`);
+    await waitFor(`${summary('Shows Bob')}.includes('Receives shares for (after saving): Nobody.')`, 'the preview of receiving');
+    let state = fakeState();
+    const shows = await evaluate(text('Shows Bob'));
+    check('changes are previewed, not saved', state.previews > 0 && JSON.stringify(state.settings) === saved,
+        `${state.previews} previews, settings ${JSON.stringify(state.settings)}`);
+    check('the preview updates owners and problems', (await evaluate(summary('Shows Bob'))).includes('Can share (after saving): Bob.')
+        && !shows.includes('The owner cannot open this library'), shows);
+    check('changed libraries are marked unsaved, others are not', await evaluate(unsaved('Family Movies'))
+        && await evaluate(unsaved('Shows Bob')) && !(await evaluate(unsaved('Movies Alice'))));
+    check('a library whose result does not change shows the current state',
+        (await evaluate(summary('Movies Alice'))) === 'Can share now: Alice. Receives shares for: Alice. ', await evaluate(summary('Movies Alice')));
+    check('the page says the changes are unsaved', (await evaluate(statusText)).startsWith('Unsaved changes.'), await evaluate(statusText));
     await evaluate(`document.querySelector('${page} #JellyfinShareLibrariesSave').click()`);
     await waitFor(`${statusText} === 'Library settings saved.'`, 'the save');
-    let state = fakeState();
+    state = fakeState();
     const b = 'b'.repeat(32);
     check('the settings reach the sidecar', JSON.stringify(state.settings) === JSON.stringify({
         ['1'.repeat(32)]: { mode: 'user', receive: true, userId: b },
         ['3'.repeat(32)]: { mode: 'user', receive: false, userId: b },
     }), JSON.stringify(state.settings));
-    check('the page shows the result', (await evaluate(text('Family Movies'))).includes('Can share now: Bob.')
-        && (await evaluate(text('Shows Bob'))).includes('Receives shares for: nobody.'));
+    check('the page shows the result', (await evaluate(summary('Family Movies'))).includes('Can share now: Bob.')
+        && (await evaluate(summary('Shows Bob'))).includes('Receives shares for: Nobody.') && !(await evaluate(unsaved('Family Movies'))));
 
     // Another administrator saves in the meantime.
     execFileSync('docker', ['exec', sidecar, 'python3', '-c',
@@ -132,6 +160,15 @@ try {
     state = fakeState();
     check('saving again after the reload works', state.settings['2'.repeat(32)]?.mode === 'everyone'
         && state.settings['1'.repeat(32)]?.userId === b, JSON.stringify(state.settings));
+
+    // A sidecar before 2.1.0 has no previews.
+    execFileSync('docker', ['exec', sidecar, 'python3', '-c',
+        "import urllib.request; urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8000/test/preview-off', method='POST'))"]);
+    await setMode('Movies Alice', 'none');
+    await waitFor(`${statusText}.includes('This sidecar cannot preview them')`, 'the no-preview notice');
+    check('without previews the page asks to save', (await evaluate(summary('Movies Alice'))).includes('Can share now: Admin, Alice.'));
+    await evaluate(`document.querySelector('${page} #JellyfinShareLibrariesReload').click()`);
+    await waitFor(`${library('Movies Alice')}?.querySelector('select[id$="-mode"]').value === 'everyone'`, 'the reload');
 
     const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
     writeFileSync(screenshot, Buffer.from(shot.result.data, 'base64'));

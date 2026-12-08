@@ -223,6 +223,43 @@ public class ControllerTests
         Assert.Null(request.UserId);
     }
 
+    [Fact]
+    public async Task ForwardsLibraryPreviewsUnchanged()
+    {
+        const string Body = "{\"libraries\": {\"11111111111111111111111111111111\": {\"mode\": \"none\"}}}";
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(HttpStatusCode.OK, "{\"revision\":7,\"libraries\":[]}"));
+
+        var result = Assert.IsType<ContentResult>(await Controller(body: Body).PreviewLibraries(CancellationToken.None));
+
+        Assert.Equal((200, "{\"revision\":7,\"libraries\":[]}"), (result.StatusCode, result.Content));
+        var request = _sidecar.Requests.Single();
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("http://sidecar:8000/plugin/v1/libraries/preview", request.Uri.ToString());
+        Assert.Equal(Body, request.Body);
+        Assert.Null(request.UserId);
+    }
+
+    [Fact]
+    public async Task PassesMissingPreviewRouteThrough()
+    {
+        // Sidecars before 2.1.0: the page then asks to save to see the effect.
+        const string Body = "{\"code\":\"not_found\",\"message\":\"Not found\"}";
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(HttpStatusCode.NotFound, Body));
+
+        var result = Assert.IsType<ContentResult>(await Controller(body: "{}").PreviewLibraries(CancellationToken.None));
+
+        Assert.Equal((404, Body), (result.StatusCode, result.Content));
+    }
+
+    [Fact]
+    public async Task RejectsOversizedPreviews()
+    {
+        var body = "{\"x\":\"" + new string('a', 1024 * 1024) + "\"}";
+
+        AssertError(await Controller(body: body).PreviewLibraries(CancellationToken.None), 413, ErrorCodes.InvalidRequest);
+        Assert.Empty(_sidecar.Requests);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.Conflict, "{\"code\":\"conflict\",\"message\":\"The library settings changed\"}")]
     [InlineData(HttpStatusCode.BadRequest, "{\"code\":\"invalid_request\",\"message\":\"Unknown mode\"}")]
@@ -268,6 +305,7 @@ public class ControllerTests
     [InlineData(nameof(JellyfinShareController.GetStatus))]
     [InlineData(nameof(JellyfinShareController.GetLibraries))]
     [InlineData(nameof(JellyfinShareController.PutLibraries))]
+    [InlineData(nameof(JellyfinShareController.PreviewLibraries))]
     public void AdministrativeRoutesRequireElevation(string action)
     {
         var attribute = typeof(JellyfinShareController).GetMethod(action)!

@@ -27,7 +27,7 @@ Since jellyfin-share 2.0.0 the plugin is the only way to use it: the sidecar's s
 ## Requirements
 
 - Jellyfin 12.4 or later
-- A running jellyfin-share sidecar reachable from the Jellyfin server, version 2.0.0 or later. With 1.x sidecars sharing works, but the library ownership settings are unavailable
+- A running jellyfin-share sidecar reachable from the Jellyfin server, version 2.0.0 or later. With 1.x sidecars sharing works, but the library ownership settings are unavailable. Previews of unsaved library settings need 2.1.0
 
 ## Build
 
@@ -49,7 +49,7 @@ docker run --rm -v "$PWD":/src:z -w /src mcr.microsoft.com/dotnet/sdk:10.0 dotne
 
 `tests/e2e/run.sh` runs the plugin against a real Jellyfin and sidecar in throwaway containers, without a reverse proxy: sharing through the API, the injected Web client, refresh notifications on user and library changes, and, when Chrome or Chromium and Node.js are installed, the sharing dialog in headless Chrome. It needs Docker, Python 3, and a jellyfin-share checkout (`SIDECAR_DIR`, by default `../jellyfin-share`). It uses host port 18096 (`PORT`) and removes its containers at exit.
 
-`tests/e2e/run-libraries.sh` tests the library ownership settings page in headless Chrome against `tests/e2e/fake_sidecar.py`, a stand-in that implements the plugin API's library routes on fixed users and libraries, including saves that conflict with another administrator's. It needs Docker and Python 3, and Chrome or Chromium and Node.js for the page.
+`tests/e2e/run-libraries.sh` tests the library ownership settings page in headless Chrome against `tests/e2e/fake_sidecar.py`, a stand-in that implements the plugin API's library routes on fixed users and libraries, including previews of unsaved settings and saves that conflict with another administrator's. It needs Docker and Python 3, and Chrome or Chromium and Node.js for the page.
 
 ## Install
 
@@ -61,9 +61,9 @@ Updates appear in the catalog like those of other plugins. Third-party plugins r
 
 ### Install manually
 
-1. Create `plugins/JellyfinShare_0.4.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
+1. Create `plugins/JellyfinShare_0.5.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
 2. Copy `Jellyfin.Plugin.JellyfinShare.dll` into it, readable by the Jellyfin user.
-3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.4.0.0`.
+3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.5.0.0`.
 4. Configure the plugin as in step 3 above.
 
 ## Library ownership
@@ -79,7 +79,7 @@ In **Dashboard → Plugins → Jellyfin Share → Library ownership**, an admini
 
 Users who can already open an item's library are not offered as recipients, and users with access to all libraries never receive shares.
 
-The page also shows who can share from each library now, whose shares land in it, and any problem that keeps a setting from applying, for example a chosen owner who lost access. Such a library has no owners until the problem is fixed: it never falls back to a broader setting. Shares already made stay in place when ownership changes.
+The page also shows who can share from each library now, whose shares land in it, and any problem that keeps a setting from applying, for example a chosen owner who lost access. While you change settings, these lines show the result after saving, in italics, before anything is saved (jellyfin-share 2.1.0 or later; with older sidecars, save to see the effect). Such a library has no owners until the problem is fixed: it never falls back to a broader setting. Shares already made stay in place when ownership changes.
 
 The sidecar stores the settings, by Jellyfin ID, so renaming users or libraries changes nothing; the plugin keeps no copy. Changes apply at once. If another administrator saved in the meantime, the page says so and reloads the settings, to be checked and saved again.
 
@@ -116,6 +116,7 @@ Item endpoints require a signed-in Jellyfin user (API keys are rejected with `us
 | `DELETE /JellyfinShare/Items/{itemId}/Shares/{recipientId}` | Remove the share |
 | `GET /JellyfinShare/Libraries` | Library ownership settings, with owners, receivers and problems. Administrators only |
 | `PUT /JellyfinShare/Libraries` | Replace the library ownership settings. JSON body, as the plugin API describes. Administrators only |
+| `POST /JellyfinShare/Libraries/Preview` | The libraries as the given settings would leave them, without saving. Same body as `PUT`, without a revision check. Administrators only |
 | `GET /JellyfinShare/Status` | Connection check, administrators only |
 | `GET /JellyfinShare/client.js` | The Web client, forwarded from the sidecar. Public |
 
@@ -127,9 +128,9 @@ Item and library endpoints forward to the sidecar's [plugin API](https://github.
 | 503 | `plugin_not_configured` | The sidecar URL or token is missing or invalid, or the sidecar rejected the token |
 | 502 | `sidecar_unavailable` | The sidecar cannot be reached or did not answer with JSON |
 | 504 | `sidecar_timeout` | The sidecar did not answer in time (15 seconds for reads, 120 for changes). A change may still complete |
-| 400, 413 | `invalid_request` | `PUT /JellyfinShare/Libraries` only: the body is not UTF-8 or exceeds 1 MB. Other malformed bodies get the sidecar's `400 invalid_request` |
+| 400, 413 | `invalid_request` | `PUT /JellyfinShare/Libraries` and `POST /JellyfinShare/Libraries/Preview` only: the body is not UTF-8 or exceeds 1 MB. Other malformed bodies get the sidecar's `400 invalid_request` |
 
-A sidecar older than 2.0.0 answers the library endpoints with `404 not_found`; the settings page then asks to update it.
+A sidecar older than 2.0.0 answers the library endpoints with `404 not_found`; the settings page then asks to update it. A sidecar older than 2.1.0 answers previews with `404 not_found`; the page then asks to save to see the effect.
 
 The details of plugin-side failures are in the Jellyfin log, prefixed with `Jellyfin Share:`.
 

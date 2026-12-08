@@ -1,14 +1,15 @@
 """A stand-in for the sidecar's plugin API, for testing the plugin before the sidecar implements a route.
 
-Implements status, refresh, client.js and the library settings routes of docs/plugin-api.md (in the
+Implements status, refresh, client.js and the library settings and preview routes of docs/plugin-api.md (in the
 jellyfin-share repo) on fixed users and libraries. Owners and receivers follow the documented rules in a
 simplified form; folder checks are not modelled. Run through run-libraries.sh.
 
     python3 fake_sidecar.py <port> <token>
 
-Test-only routes, without a token: GET /test/state returns the stored settings, the revision and the request
-bodies received by PUT /plugin/v1/libraries; POST /test/bump increases the revision, as if another
-administrator had saved.
+Test-only routes, without a token: GET /test/state returns the stored settings, the revision, the request
+bodies received by PUT /plugin/v1/libraries and the number of previews; POST /test/bump increases the
+revision, as if another administrator had saved; POST /test/preview-off turns the preview route off, as in
+sidecars before 2.1.0.
 """
 import json
 import re
@@ -36,17 +37,20 @@ LIBRARIES = [  # listed by name
 ]
 
 lock = threading.Lock()
-state = {"revision": 1, "settings": {}, "puts": []}
+state = {"revision": 1, "settings": {}, "puts": [], "previews": 0}
+PREVIEW = True  # POST /test/preview-off makes the preview route answer 404, as sidecars before 2.1.0
 
 
 def user(user_id):
     return {"id": user_id, "name": USERS[user_id]["name"]}
 
 
-def report():
+def report(settings=None):
+    """The libraries as GET lists them, with the stored settings or the given ones (for previews)."""
+    settings = state["settings"] if settings is None else settings
     libraries = []
     for library in LIBRARIES:
-        setting = state["settings"].get(library["id"], DEFAULT)
+        setting = settings.get(library["id"], DEFAULT)
         access = sorted(library["access"], key=lambda u: USERS[u]["name"])
         normal = [u for u in access if not USERS[u]["allLibraries"]]
         problems, owners = [], []
@@ -77,12 +81,13 @@ def report():
     return {"revision": state["revision"], "libraries": libraries}
 
 
-def parse_settings(body):
+def parse_settings(body, revision_required=True):
     """Returns (revision, settings) or raises ValueError, checking form only, as the API describes."""
     data = json.loads(body)
-    if not isinstance(data, dict) or set(data) != {"revision", "libraries"}:
+    keys = {"revision", "libraries"} if revision_required else {"libraries"}
+    if not isinstance(data, dict) or not keys <= set(data) or set(data) - {"revision", "libraries"}:
         raise ValueError("The body needs revision and libraries")
-    if type(data["revision"]) is not int or not isinstance(data["libraries"], dict):
+    if ("revision" in data and type(data["revision"]) is not int) or not isinstance(data["libraries"], dict):
         raise ValueError("Malformed revision or libraries")
     settings = {}
     for key, value in data["libraries"].items():
@@ -96,7 +101,7 @@ def parse_settings(body):
         if "userId" in value:
             setting["userId"] = value["userId"].replace("-", "").lower()
         settings[key.replace("-", "").lower()] = setting
-    return data["revision"], settings
+    return data.get("revision"), settings
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -138,13 +143,28 @@ class Handler(BaseHTTPRequestHandler):
             self.error(404, "not_found", "Not found")
 
     def do_POST(self):
-        if self.path == "/test/bump":
+        if self.path == "/test/preview-off":
+            global PREVIEW
+            PREVIEW = False
+            self.send(200, {"preview": False})
+        elif self.path == "/test/bump":
             with lock:
                 state["revision"] += 1
                 self.send(200, {"revision": state["revision"]})
         elif self.path == "/plugin/v1/refresh":
             if self.authorized():
                 self.send(202, {"accepted": True})
+        elif self.path == "/plugin/v1/libraries/preview" and PREVIEW:
+            if self.authorized():
+                body = self.body()
+                with lock:
+                    state["previews"] += 1
+                    try:
+                        _, settings = parse_settings(body, revision_required=False)
+                    except (ValueError, json.JSONDecodeError) as e:
+                        self.error(400, "invalid_request", str(e))
+                        return
+                    self.send(200, report({k: v for k, v in settings.items() if v != DEFAULT}))
         else:
             self.error(404, "not_found", "Not found")
 

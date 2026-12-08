@@ -37,6 +37,8 @@ public class JellyfinShareController : ControllerBase
 
     private const string LibrariesPath = "libraries";
 
+    private const string LibrariesPreviewPath = "libraries/preview";
+
     /// <summary>
     /// Limit for the library settings body: far above any real number of libraries.
     /// </summary>
@@ -203,7 +205,42 @@ public class JellyfinShareController : ControllerBase
     [HttpPut("Libraries")]
     [Authorize(Policy = "RequiresElevation")]
     [Consumes(MediaTypeNames.Application.Json)]
-    public async Task<IActionResult> PutLibraries(CancellationToken cancellationToken)
+    public Task<IActionResult> PutLibraries(CancellationToken cancellationToken)
+        => ForwardLibrarySettings(HttpMethod.Put, LibrariesPath, SidecarClient.ChangeTimeout, cancellationToken);
+
+    /// <summary>
+    /// Computes the libraries as the given settings would leave them, without saving anything.
+    /// </summary>
+    /// <remarks>
+    /// Takes the same body as <see cref="PutLibraries"/>, forwarded unchanged; the revision is not checked. A
+    /// <c>404 not_found</c> means a sidecar without previews.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The previewed libraries, as for <see cref="GetLibraries"/>, or an error.</returns>
+    [HttpPost("Libraries/Preview")]
+    [Authorize(Policy = "RequiresElevation")]
+    [Consumes(MediaTypeNames.Application.Json)]
+    public Task<IActionResult> PreviewLibraries(CancellationToken cancellationToken)
+        => ForwardLibrarySettings(HttpMethod.Post, LibrariesPreviewPath, SidecarClient.ReadTimeout, cancellationToken);
+
+    private static string ItemPath(Guid itemId)
+        => "items/" + itemId.ToString("N", CultureInfo.InvariantCulture);
+
+    private static string SharePath(Guid itemId, Guid recipientId)
+        => ItemPath(itemId) + "/shares/" + recipientId.ToString("N", CultureInfo.InvariantCulture);
+
+    private static Guid? GetUserId(ClaimsPrincipal user)
+        => Guid.TryParse(user.FindFirst(UserIdClaim)?.Value, out var id) && id != Guid.Empty ? id : null;
+
+    /// <summary>
+    /// Forwards a library settings body unchanged. The sidecar validates it; the plugin only bounds its size
+    /// and requires UTF-8.
+    /// </summary>
+    private async Task<IActionResult> ForwardLibrarySettings(
+        HttpMethod method,
+        string path,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
     {
         if (Request.ContentLength > MaxLibrariesBodyBytes)
         {
@@ -233,23 +270,13 @@ public class JellyfinShareController : ControllerBase
             return Error(StatusCodes.Status400BadRequest, ErrorCodes.InvalidRequest, "The library settings are not valid UTF-8.");
         }
 
-        return await Forward(HttpMethod.Put, LibrariesPath, null, body, SidecarClient.ChangeTimeout, cancellationToken)
-            .ConfigureAwait(false);
+        return await Forward(method, path, null, body, timeout, cancellationToken).ConfigureAwait(false);
 
         ObjectResult TooLarge() => Error(
             StatusCodes.Status413PayloadTooLarge,
             ErrorCodes.InvalidRequest,
             "The library settings are too large.");
     }
-
-    private static string ItemPath(Guid itemId)
-        => "items/" + itemId.ToString("N", CultureInfo.InvariantCulture);
-
-    private static string SharePath(Guid itemId, Guid recipientId)
-        => ItemPath(itemId) + "/shares/" + recipientId.ToString("N", CultureInfo.InvariantCulture);
-
-    private static Guid? GetUserId(ClaimsPrincipal user)
-        => Guid.TryParse(user.FindFirst(UserIdClaim)?.Value, out var id) && id != Guid.Empty ? id : null;
 
     private Task<IActionResult> ForwardAsUser(HttpMethod method, string path, TimeSpan timeout, CancellationToken cancellationToken)
     {

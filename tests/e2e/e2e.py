@@ -176,6 +176,17 @@ def test(args):
 
     if by_name:
         bob_library = by_name["bob movies"]["id"]
+        code, _, raw = request(base, "POST", "/JellyfinShare/Libraries/Preview", token=admin, raw=json.dumps(
+            {"libraries": {bob_library: {"mode": "none", "receive": False}}}).encode())
+        preview = {l["name"]: l for l in json.loads(raw).get("libraries", [])} if code == 200 else {}
+        check("a preview shows the effect of unsaved settings", code == 200
+              and preview.get("bob movies", {}).get("owners") == [] and preview["bob movies"]["receivesFor"] == [],
+              f"{code} {raw[:200]!r}")
+        _, _, raw = request(base, "GET", "/JellyfinShare/Libraries", token=admin)
+        after = json.loads(raw)
+        check("a preview saves nothing", after["revision"] == libraries["revision"] and all(
+            l["setting"] == {"mode": "auto", "receive": True} for l in after["libraries"]), json.dumps(after)[:200])
+        api("other users cannot preview library settings", 403, "POST", "/JellyfinShare/Libraries/Preview", alice)
         code, body = put_libraries({bob_library: {"mode": "auto", "receive": False}})
         check("administrator saves library settings", code == 200, f"{code} {body}")
         _, body = api("owner reads the share state", 200, "GET", f"/JellyfinShare/Items/{movie}", alice)
