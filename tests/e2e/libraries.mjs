@@ -119,7 +119,7 @@ try {
         (await boxes('Movies Bob', 'jfs-owner')) === `${C}:false:false:Admin (access to all libraries)|${B}:false:false:Bob|${A}:true:false:Alice (cannot open this library)`,
         await boxes('Movies Bob', 'jfs-owner'));
     check('the problem and the viewers are shown', (await evaluate(text('Movies Bob'))).includes('Alice cannot open this library')
-        && (await evaluate(summary('Movies Bob'))).startsWith('Owners: Nobody. Viewers: Admin, Bob.'), await evaluate(summary('Movies Bob')));
+        && (await evaluate(summary('Movies Bob'))).startsWith('Owners: Nobody. Viewers: Bob.'), await evaluate(summary('Movies Bob')));
     check('the owners note explains viewers', (await evaluate(text('Movies Alice'))).includes('sees everything in it, changes nothing'));
     check('senders who own no library of this kind are disabled with the reason; a removed sender stays ticked',
         (await boxes('Movies Alice', 'jfs-sender')) === [`${C}:false:true:Admin (owns no library of this kind)`, `${A}:false:false:Alice`,
@@ -138,7 +138,7 @@ try {
     // Movies Bob: Bob instead of Alice. Bob then owns a receiving movie library and can borrow from Movies Alice.
     await tick('Movies Bob', 'jfs-owner', B);
     await tick('Movies Bob', 'jfs-owner', A);
-    await waitFor(`${summary('Movies Bob')}.startsWith('Owners (after saving): Bob. Viewers (after saving): Admin.')`, 'the preview of Movies Bob');
+    await waitFor(`${summary('Movies Bob')}.startsWith('Owners (after saving): Bob. Viewers (after saving): Nobody.')`, 'the preview of Movies Bob');
     check('the preview clears the problem', !(await evaluate(text('Movies Bob'))).includes('cannot open this library.'));
 
     // Movies Alice lends to Bob only.
@@ -157,7 +157,7 @@ try {
     check('without a suggestion nobody is preselected', !(await boxes('Family Movies', 'jfs-owner')).includes(':true:'));
     await tick('Family Movies', 'jfs-owner', A);
     await tick('Family Movies', 'jfs-owner', B);
-    await waitFor(`${summary('Family Movies')}.startsWith('Owners (after saving): Alice, Bob. Viewers (after saving): Admin.')`, 'the preview of Family Movies');
+    await waitFor(`${summary('Family Movies')}.startsWith('Owners (after saving): Alice, Bob. Viewers (after saving): Nobody.')`, 'the preview of Family Movies');
     let state = fakeState();
     check('changes are previewed, not saved', state.previews > 0 && JSON.stringify(state.settings) === saved, `${state.previews} previews`);
     check('the page says the changes are unsaved', (await evaluate(statusText)).startsWith('Unsaved changes.'), await evaluate(statusText));
@@ -196,8 +196,36 @@ try {
     check('saving again after the reload works and keeps every library', canonical(state.settings[MOVIES_BOB]?.owners) === canonical([B, C].sort())
         && canonical(state.settings[MOVIES_ALICE]) === canonical(expected[MOVIES_ALICE]) && !!state.settings[SHOWS_BOB], JSON.stringify(state.settings));
 
+    // Owner editing (sidecar 3.1.0): on by default, sent with every save.
+    const ownerEditing = `document.querySelector('${page} #JellyfinShareOwnerEditing')`;
+    check('the owner editing switch is shown, on', await evaluate(`!document.querySelector('${page} #JellyfinShareOwnerEditingContainer').hidden && ${ownerEditing}.checked`));
+    await evaluate(`${ownerEditing}.click()`);
+    check('turning it off is marked unsaved', (await evaluate(statusText)) === 'Unsaved changes.', await evaluate(statusText));
+    await save('the owner editing save');
+    state = fakeState();
+    check('owner editing is saved, with every library', state.ownerEditing === false && JSON.parse(state.puts.at(-1).body).ownerEditing === false
+        && Object.keys(state.settings).length === 3, JSON.stringify(state.puts.at(-1).body).slice(0, 200));
+    check('the switch shows the saved value', !(await evaluate(`${ownerEditing}.checked`)));
+    await evaluate(`${ownerEditing}.click()`);
+    await save('turning owner editing back on');
+    check('owner editing is back on', fakeState().ownerEditing === true);
+
     const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
     writeFileSync(screenshot, Buffer.from(shot.result.data, 'base64'));
+
+    // Sidecar 3.0.0: no ownerEditing (it would reject it) and no viewers field.
+    fakePost('/test/v30');
+    await evaluate(`document.querySelector('${page} #JellyfinShareLibrariesReload').click()`);
+    await waitFor(`document.querySelector('${page} #JellyfinShareOwnerEditingContainer').hidden && document.querySelectorAll('${page} .jfs-library').length === 4`, 'the 3.0.0 reload');
+    check('3.0.0: the switch is hidden and viewers come from access', (await evaluate(summary('Movies Bob'))).startsWith('Owners: Bob, Admin. Viewers: Nobody.')
+        || (await evaluate(summary('Movies Bob'))).startsWith('Owners: Admin, Bob. Viewers: Nobody.'), await evaluate(summary('Movies Bob')));
+    check('3.0.0: viewers include users with access to all libraries', (await evaluate(summary('Movies Alice'))).startsWith('Owners: Alice. Viewers: Admin.'),
+        await evaluate(summary('Movies Alice')));
+    await tick('Movies Alice', 'jfs-owner', C);
+    await save('the 3.0.0 save');
+    check('3.0.0: saving sends no ownerEditing', (await evaluate(statusText)) === 'Library settings saved.'
+        && !('ownerEditing' in JSON.parse(fakeState().puts.at(-1).body)), await evaluate(statusText));
+    fakePost('/test/v31');
 
     // A sidecar before 3.0.0, then one that dropped v2.
     for (const [mode, advice] of [['too-old', 'Update jellyfin-share to 3.0.0 or later.'], ['gone', 'Update the Jellyfin Share plugin.']]) {

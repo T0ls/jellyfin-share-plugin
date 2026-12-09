@@ -161,6 +161,58 @@ const themedShots = async (name, open, ready) => {
     return width;
 };
 
+// Calls Jellyfin from Node as another user, for checks and administrator changes outside the page.
+const tokens = {};
+const auth = token => `MediaBrowser Client="jfs-e2e", Device="e2e", DeviceId="jfs-e2e-node", Version="1"${token ? `, Token="${token}"` : ''}`;
+const apiAs = async (name, method, path, body) => {
+    tokens[name] ??= (await (await fetch(`${base}/Users/AuthenticateByName`, {
+        method: 'POST', headers: { Authorization: auth(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ Username: name, Pw: name + 'pw' }) })).json()).AccessToken;
+    const response = await fetch(base + path, { method, headers: { Authorization: auth(tokens[name]), 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body) });
+    const text = await response.text();
+    return { status: response.status, body: text ? JSON.parse(text) : null };
+};
+const until = async (fn, what, timeout = 20000) => {
+    for (const end = Date.now() + timeout; Date.now() < end; await sleep(300)) {
+        const value = await fn();
+        if (value) return value;
+    }
+    throw new Error(`Timed out waiting for ${what}`);
+};
+const setOwnerEditing = async on => {
+    const libraries = (await apiAs('admin', 'GET', '/JellyfinShare/Libraries')).body;
+    const settings = Object.fromEntries(libraries.libraries.filter(l => l.setting).map(l => [l.id, l.setting]));
+    return (await apiAs('admin', 'PUT', '/JellyfinShare/Libraries', { revision: libraries.revision, ownerEditing: on, libraries: settings })).status;
+};
+// The settings dialog in the user's preferences, and its fields by label.
+const settingsDialog = `document.querySelector('dialog.jfs-dialog.jfs-dialog-settings[open]')`;
+const fieldInput = (text, scope = settingsDialog) => `[...(${scope}?.querySelectorAll('label.jfs-field') || [])]
+    .find(l => l.querySelector('span')?.textContent === ${JSON.stringify(text)})?.querySelector('input')`;
+const settingsLibrary = name => `[...(${settingsDialog}?.querySelectorAll('li.jfs-library') || [])]
+    .find(l => l.querySelector('.jfs-library-name')?.firstChild?.textContent === ${JSON.stringify(name)})`;
+// Reloads Jellyfin Web and opens the movie page. After a reload, Jellyfin's router may restore the previous route
+// once it is ready, so the hash is set again until the details page really shows.
+const reloadToMovie = async () => {
+    await send('Page.reload');
+    await waitFor(`!!window.ApiClient?.accessToken()`, 'the reload');
+    for (const end = Date.now() + 30000; ;) {
+        await evaluate(`location.hash.startsWith('#/details') || (location.hash = '#/details?id=${movieId}&serverId=' + ApiClient.serverId())`);
+        await sleep(1000);
+        if (await evaluate(`location.hash.startsWith('#/details') && !!document.querySelector('#itemDetailPage:not(.hide), .itemDetailPage:not(.hide)')`)) return;
+        if (Date.now() > end) throw new Error('Timed out opening the movie page after a reload');
+    }
+};
+const openSettings = async () => {
+    await evaluate(`document.querySelector('dialog.jfs-dialog')?.close()`);
+    await evaluate(`location.hash = '#/home'`);
+    await sleep(500);
+    await evaluate(`location.hash = '#/mypreferencesmenu'`);
+    await waitFor(`!!document.querySelector('#myPreferencesMenuPage #jellyfin-share-preferences')`, 'the Jellyfin Share entry in the preferences');
+    await evaluate(`document.querySelector('#jellyfin-share-preferences').click()`);
+    await waitFor(`!!${fieldInput('Show the Share and Borrow buttons')}`, 'the settings dialog');
+};
+
 // Bob's movies as Jellyfin lists them to him.
 const bobMovies = `ApiClient.getItems(ApiClient.getCurrentUserId(), { recursive: true, includeItemTypes: 'Movie' }).then(r => r.Items.map(i => i.Id))`;
 
@@ -310,6 +362,93 @@ try {
     const shareWidth = await themedShots('share', () => evaluate(`document.querySelector('#jellyfin-share-control').click()`),
         `${row('bob')}?.querySelector('.jfs-action')?.textContent === 'Share'`);
     check('the Borrow dialog is wider than the share dialog', borrowWidth > shareWidth, `${borrowWidth} vs ${shareWidth} px`);
+
+    // Personal settings, in alice's own preferences (sidecar 3.1.0).
+    await openSettings();
+    check('the preferences menu has one Jellyfin Share entry, after Controls', await evaluate(`(() => {
+        const entries = document.querySelectorAll('#jellyfin-share-preferences');
+        const entry = entries[0];
+        return entries.length === 1 && entry.previousElementSibling?.classList.contains('lnkControlsPreferences')
+            && entry.textContent.trim() === 'Jellyfin Share' && entry.querySelector('.material-icons.share') !== null;
+    })()`), await evaluate(`[...document.querySelectorAll('#jellyfin-share-preferences')].map(e => e.outerHTML).join(' ')`));
+    check('alice sees her library in the dialog', !!(await evaluate(`!!${settingsLibrary('alice movies')}`)), await evaluate(dialogText));
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 2, mobile: false });
+    for (const theme of ['dark', 'light']) {
+        await setTheme(theme);
+        await openSettings();
+        await sleep(400);
+        if (shotDir) {
+            mkdirSync(shotDir, { recursive: true });
+            const shot = await send('Page.captureScreenshot', { format: 'png' });
+            writeFileSync(`${shotDir}/settings-${theme}.png`, Buffer.from(shot.result.data, 'base64'));
+        }
+    }
+    await setTheme('dark');
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+
+    // Hiding the buttons.
+    await openSettings();
+    await evaluate(`${fieldInput('Show the Share and Borrow buttons')}.click()`);
+    await until(async () => (await apiAs('alice', 'GET', '/JellyfinShare/Me/Preferences')).body?.showControls === false, 'the preference to be saved');
+    await reloadToMovie();
+    await sleep(5000);
+    check('with the buttons hidden, the movie page has no Share button', !(await evaluate(shown('jellyfin-share-control'))));
+    await openSettings();
+    check('the dialog shows the buttons as hidden', await evaluate(`${fieldInput('Show the Share and Borrow buttons')}.checked === false`));
+    await evaluate(`${fieldInput('Show the Share and Borrow buttons')}.click()`);
+    await until(async () => (await apiAs('alice', 'GET', '/JellyfinShare/Me/Preferences')).body?.showControls === true, 'the preference to be saved');
+    await reloadToMovie();
+    try {
+        await waitFor(shown('jellyfin-share-control'), 'the Share button to come back');
+    } catch (error) {
+        const api = await apiAs('alice', 'GET', '/JellyfinShare/Me/Preferences');
+        const page = await evaluate(`(async () => {
+            const c = document.querySelector('#jellyfin-share-control');
+            const r = await ApiClient.fetch({ url: ApiClient.getUrl('JellyfinShare/Me/Preferences'), type: 'GET', dataType: 'json' }).catch(e => 'error ' + e.status);
+            return JSON.stringify({ hash: location.hash, control: !!c, display: c && c.style.display, computed: c && getComputedStyle(c).display, pagePrefs: r });
+        })()`);
+        throw new Error(`${error.message}; API as alice: ${JSON.stringify(api.body)}; page: ${page}`);
+    }
+    check('turned back on, the Share button returns', true);
+
+    // Lending from alice's own page: off, then to bob only.
+    const bobCatalog = async () => (await apiAs('bob', 'GET', '/JellyfinShare/Catalog')).body?.libraries?.map(l => l.name).join(',');
+    check('alice\'s library lends to everyone, as e2e.py left it', (await bobCatalog()) === 'alice movies', await bobCatalog());
+    await openSettings();
+    const lendInput = fieldInput('Lends: users can borrow from it', settingsLibrary('alice movies'));
+    check('alice can edit her library', await evaluate(`${lendInput}.checked && !${lendInput}.disabled`));
+    await evaluate(`${lendInput}.click()`);
+    await waitFor(`${settingsDialog}.querySelector('.jfs-save') && !${settingsDialog}.querySelector('.jfs-save').disabled`, 'Save to be enabled');
+    await evaluate(`${settingsDialog}.querySelector('.jfs-save').click()`);
+    await until(async () => (await bobCatalog()) === '', 'lending to stop');
+    check('alice stops lending from her page, and bob\'s catalog is empty', true);
+    await openSettings();
+    await evaluate(`${lendInput}.click()`);
+    await waitFor(`!${fieldInput('Only to chosen users', settingsLibrary('alice movies'))}.disabled`, 'the chosen users option');
+    await evaluate(`${fieldInput('Only to chosen users', settingsLibrary('alice movies'))}.click()`);
+    const bobBox = `[...${settingsLibrary('alice movies')}.querySelectorAll('.jfs-users')].at(-1)?.querySelectorAll('label.jfs-field')`;
+    await waitFor(`[...(${bobBox} || [])].some(l => l.querySelector('span').textContent === 'bob' && !l.querySelector('input').disabled)`, 'bob in the borrowers');
+    await evaluate(`[...${bobBox}].find(l => l.querySelector('span').textContent === 'bob').querySelector('input').click()`);
+    await waitFor(`${settingsLibrary('alice movies')}.querySelector('.jfs-summary')?.textContent.includes('bob')`, 'the preview');
+    await evaluate(`${settingsDialog}.querySelector('.jfs-save').click()`);
+    await until(async () => (await bobCatalog()) === 'alice movies', 'lending to bob');
+    const aliceSetting = (await apiAs('admin', 'GET', '/JellyfinShare/Libraries')).body.libraries.find(l => l.name === 'alice movies').setting;
+    const bobId = (await apiAs('bob', 'GET', '/Users/Me')).body.Id.replace(/-/g, '').toLowerCase();
+    check('alice lends to bob only from her page, and bob\'s catalog lists her library',
+        aliceSetting.lend === true && JSON.stringify(aliceSetting.lendTo) === JSON.stringify([bobId]), JSON.stringify(aliceSetting));
+
+    // Owner editing off: alice's page becomes read-only.
+    check('administrator turns owner editing off', (await setOwnerEditing(false)) === 200);
+    await openSettings();
+    check('with owner editing off, alice\'s page is read-only', await evaluate(`(() => {
+        const inputs = [...${settingsLibrary('alice movies')}.querySelectorAll('input')];
+        const save = ${settingsDialog}.querySelector('.jfs-save');
+        return inputs.length > 0 && inputs.every(i => i.disabled) && (!save || save.hidden || save.closest('[hidden]'))
+            && ${settingsDialog}.textContent.includes('An administrator manages the settings of your libraries.');
+    })()`), await evaluate(dialogText));
+    check('the buttons preference stays editable', await evaluate(`!${fieldInput('Show the Share and Borrow buttons')}.disabled`));
+    check('administrator turns owner editing back on', (await setOwnerEditing(true)) === 200);
+    await evaluate(`document.querySelector('dialog.jfs-dialog')?.close()`);
 
     check('only plugin routes are used',
         pluginRequests.length > 0 && pluginRequests.every(r => /^200 \/JellyfinShare\/|^404 \/JellyfinShare\/Received\//.test(r)),

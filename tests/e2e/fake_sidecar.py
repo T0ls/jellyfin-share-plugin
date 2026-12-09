@@ -1,4 +1,4 @@
-"""A stand-in for the sidecar's plugin API v2 (jellyfin-share 3.0.0), for testing the plugin without the sidecar.
+"""A stand-in for the sidecar's plugin API v2 (jellyfin-share 3.1.0), for testing the plugin without the sidecar.
 
 Implements status, refresh, client.js and the library settings and preview routes of docs/plugin-api.md (in the
 jellyfin-share repo) on fixed users and libraries. Owners, viewers, receivers, senders, borrowers and problems
@@ -13,7 +13,9 @@ bodies received by PUT /plugin/v2/libraries, the number of previews and the borr
 ("borrowing": method, path, user). POST /test/bump increases the revision, as if another administrator had
 saved. POST /test/too-old makes every /plugin/v2/ route answer 404 not_found, as sidecars before 3.0.0;
 POST /test/gone makes them answer 410 api_version_unsupported, as a sidecar that dropped v2; POST /test/normal
-undoes both.
+undoes both. POST /test/v30 acts as sidecar 3.0.0: no ownerEditing, viewers or /me routes, and ownerEditing in
+a PUT is rejected; POST /test/v31 undoes it. GET /test/state also returns the /me requests received ("me":
+method, path, user, body) and the stored preferences.
 """
 import json
 import re
@@ -44,8 +46,10 @@ INITIAL = {  # Family Movies and Shows Bob start not configured
 CATALOG = {"libraries": [{"id": "2" * 32, "name": "Movies Alice", "kind": "movie", "owners": [{"id": A, "name": "Alice"}]}]}
 
 lock = threading.Lock()
-state = {"revision": 1, "settings": json.loads(json.dumps(INITIAL)), "puts": [], "previews": 0, "borrowing": []}
+state = {"revision": 1, "settings": json.loads(json.dumps(INITIAL)), "puts": [], "previews": 0, "borrowing": [],
+         "ownerEditing": True, "me": [], "preferences": {}}
 MODE = "normal"  # "too-old": 404 on every v2 route; "gone": 410 api_version_unsupported
+V31 = True  # POST /test/v30: behave as sidecar 3.0.0
 
 
 def user(user_id):
@@ -60,9 +64,10 @@ def effective_owners(library, setting):
     return [u for u in by_name(setting["owners"]) if u in USERS and u in library["access"]] if setting else []
 
 
-def report(settings=None):
+def report(settings=None, owner_editing=None):
     """The libraries as GET lists them, with the stored settings or the given ones (for previews)."""
     settings = state["settings"] if settings is None else settings
+    owner_editing = state["ownerEditing"] if owner_editing is None else owner_editing
     owned = {}  # (user, kind) -> settings of the libraries they own
     for library in LIBRARIES:
         setting = settings.get(library["id"])
@@ -116,25 +121,48 @@ def report(settings=None):
             "lendsTo": lends,
             "problems": problems,
         })
-    return {"revision": state["revision"], "users": [user(u) for u in by_name(USERS)], "libraries": libraries}
+        if V31:
+            libraries[-1]["viewers"] = [user(u) for u in normal if u not in owners]
+    body = {"revision": state["revision"], "users": [user(u) for u in by_name(USERS)], "libraries": libraries}
+    if V31:
+        body["ownerEditing"] = owner_editing
+    return body
+
+
+def me(user_id, settings=None):
+    """GET /plugin/v2/me for a user: the configured libraries they own."""
+    full = report(settings)
+    libraries = [{k: v for k, v in l.items() if k not in ("locations", "access", "suggestedOwners")}
+                 for l in full["libraries"] if any(o["id"] == user_id for o in l["owners"])]
+    return {"revision": state["revision"], "canEdit": state["ownerEditing"],
+            "preferences": {"showControls": state["preferences"].get(user_id, {}).get("showControls", True)},
+            "users": full["users"], "libraries": libraries}
 
 
 def ids(value):
     return isinstance(value, list) and all(isinstance(u, str) and ID.match(u) for u in value)
 
 
-def parse_settings(body, revision_required=True):
-    """Returns (revision, settings) or raises ValueError, checking form only, as the API describes."""
+def parse_settings(body, revision_required=True, owner=False):
+    """Returns (revision, settings, ownerEditing or None) or raises ValueError, checking form only, as the API
+    describes. owner: a /me/libraries body, without owners and ownerEditing."""
     data = json.loads(body)
     keys = {"revision", "libraries"} if revision_required else {"libraries"}
-    if not isinstance(data, dict) or not keys <= set(data) or set(data) - {"revision", "libraries"}:
-        raise ValueError("The body needs revision and libraries")
+    allowed = {"revision", "libraries"} | ({"ownerEditing"} if V31 and not owner else set())
+    if not isinstance(data, dict) or not keys <= set(data) or set(data) - allowed:
+        raise ValueError("The body needs revision and libraries, and nothing else")
+    if not isinstance(data.get("ownerEditing", True), bool):
+        raise ValueError("ownerEditing must be a boolean")
     if ("revision" in data and type(data["revision"]) is not int) or not isinstance(data["libraries"], dict):
         raise ValueError("Malformed revision or libraries")
     settings = {}
     for key, value in data["libraries"].items():
         if not ID.match(key) or not isinstance(value, dict) or set(value) - {"owners", "receive", "receiveFrom", "lend", "lendTo"}:
             raise ValueError(f"Malformed setting for {key}")
+        if owner and "owners" in value:
+            raise ValueError(f"owners cannot be changed here ({key})")
+        if owner:
+            value = {**value, "owners": []}
         if not ids(value.get("owners")):
             raise ValueError(f"owners must be a list of user IDs ({key})")
         if not isinstance(value.get("receive", True), bool) or not isinstance(value.get("lend", False), bool):
@@ -148,7 +176,7 @@ def parse_settings(body, revision_required=True):
                     raise ValueError(f"{field} must be a list of user IDs, with {flag} true ({key})")
                 setting[field] = sorted({norm(u) for u in value[field]})
         settings[norm(key)] = setting
-    return data.get("revision"), settings
+    return data.get("revision"), settings, data.get("ownerEditing")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -203,11 +231,13 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 state["previews"] += 1
                 try:
-                    _, settings = parse_settings(body, revision_required=False)
+                    _, settings, owner_editing = parse_settings(body, revision_required=False)
                 except (ValueError, json.JSONDecodeError) as e:
                     self.error(400, "invalid_request", str(e))
                     return True
-                self.send(200, report(settings))
+                self.send(200, report(settings, owner_editing))
+        elif V31 and route.split("/")[0] == "me":
+            self.me(method, route)
         elif not self.borrowing(method, route):
             self.error(404, "not_found", "Not found")
         return True
@@ -218,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
             state["puts"].append({"contentType": self.headers.get("Content-Type"),
                                   "userId": self.headers.get("X-Jellyfin-User-Id"), "body": body})
             try:
-                revision, settings = parse_settings(body)
+                revision, settings, owner_editing = parse_settings(body)
             except (ValueError, json.JSONDecodeError) as e:
                 self.error(400, "invalid_request", str(e))
                 return
@@ -226,8 +256,58 @@ class Handler(BaseHTTPRequestHandler):
                 self.error(409, "conflict", "The library settings changed in the meantime. Reload and retry")
                 return
             state["settings"] = settings
+            if owner_editing is not None:
+                state["ownerEditing"] = owner_editing
             state["revision"] += 1
             self.send(200, report())
+
+    def me(self, method, route):
+        """The /me routes, for the user in X-Jellyfin-User-Id."""
+        user_id = (self.headers.get("X-Jellyfin-User-Id") or "").replace("-", "").lower()
+        body = self.body() if method in ("PUT", "POST") else None
+        with lock:
+            state["me"].append({"method": method, "path": self.path, "userId": user_id, "body": body})
+            if not ID.match(user_id):
+                self.error(400, "invalid_request", "Missing X-Jellyfin-User-Id")
+            elif (method, route) == ("GET", "me"):
+                self.send(200, me(user_id))
+            elif (method, route) == ("GET", "me/preferences"):
+                self.send(200, {"showControls": state["preferences"].get(user_id, {}).get("showControls", True)})
+            elif (method, route) == ("PUT", "me/preferences"):
+                try:
+                    data = json.loads(body)
+                    if not isinstance(data, dict) or set(data) - {"showControls"} or not isinstance(data.get("showControls", True), bool):
+                        raise ValueError("Unknown or malformed preference")
+                except (ValueError, json.JSONDecodeError) as e:
+                    self.error(400, "invalid_request", str(e))
+                    return
+                state["preferences"].setdefault(user_id, {}).update(data)
+                self.send(200, {"showControls": state["preferences"][user_id].get("showControls", True)})
+            elif (method, route) in (("PUT", "me/libraries"), ("POST", "me/libraries/preview")):
+                try:
+                    revision, changes, _ = parse_settings(body, revision_required=method == "PUT", owner=True)
+                except (ValueError, json.JSONDecodeError) as e:
+                    self.error(400, "invalid_request", str(e))
+                    return
+                owned = {l["id"] for l in me(user_id)["libraries"]}
+                if not state["ownerEditing"]:
+                    self.error(403, "owner_editing_disabled", "An administrator turned owner editing off")
+                elif set(changes) - owned:
+                    self.error(403, "not_owner", "You do not own this library")
+                elif method == "PUT" and revision != state["revision"]:
+                    self.error(409, "conflict", "The settings changed in the meantime. Reload and retry")
+                else:
+                    settings = {k: dict(v) for k, v in state["settings"].items()}
+                    for key, change in changes.items():
+                        settings[key] = {**change, "owners": settings[key]["owners"]}
+                    if method == "PUT":
+                        state["settings"] = settings
+                        state["revision"] += 1
+                        self.send(200, me(user_id))
+                    else:
+                        self.send(200, me(user_id, settings))
+            else:
+                self.error(404, "not_found", "Not found")
 
     def borrowing(self, method, route):
         """Answers the borrowing routes with fixed bodies and records the request."""
@@ -272,7 +352,11 @@ class Handler(BaseHTTPRequestHandler):
         global MODE
         if self.api("POST"):
             return
-        if self.path in ("/test/too-old", "/test/gone", "/test/normal"):
+        if self.path in ("/test/v30", "/test/v31"):
+            global V31
+            V31 = self.path.endswith("v31")
+            self.send(200, {"v31": V31})
+        elif self.path in ("/test/too-old", "/test/gone", "/test/normal"):
             MODE = self.path.split("/")[-1]
             self.send(200, {"mode": MODE})
         elif self.path == "/test/bump":

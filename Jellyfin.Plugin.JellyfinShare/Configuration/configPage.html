@@ -33,6 +33,7 @@
             #JellyfinShareConfigPage .jfs-senders { display: grid; grid-template-columns: repeat(auto-fill, minmax(11em, 1fr)); gap: 0.3em 1em; margin: -0.4em 0 1.2em; padding: 0.7em 0.9em; border-radius: 0.3em; background: rgba(128, 128, 128, 0.1); }
             #JellyfinShareConfigPage .jfs-senders .checkboxContainer { margin: 0; }
             #JellyfinShareConfigPage .jfs-senders-note { grid-column: 1 / -1; margin: 0 0 0.3em; opacity: 0.7; font-size: 0.9em; }
+            #JellyfinShareConfigPage .jfs-owner-editing { margin: 0 0 1.5em; }
             #JellyfinShareConfigPage .jfs-subheading { margin: 0 0 0.5em; font-size: 1em; font-weight: 600; }
             #JellyfinShareConfigPage .jfs-owners-block .jfs-senders { margin-top: 0; }
             #JellyfinShareConfigPage .jfs-ineligible { opacity: 0.6; }
@@ -101,6 +102,13 @@
                         title in it, so turn lending on only for libraries whose contents you are happy to show.
                         Settings are stored by the sidecar and apply at once; they never move files.
                     </p>
+                    <div class="jfs-toggle jfs-owner-editing" id="JellyfinShareOwnerEditingContainer" hidden>
+                        <label class="jfs-switch">
+                            <input type="checkbox" role="switch" id="JellyfinShareOwnerEditing" />
+                            <span>Owners can change receiving and lending of their libraries</span>
+                        </label>
+                        <div class="fieldDescription">From their own settings in Jellyfin (Settings → Jellyfin Share). Only administrators choose owners.</div>
+                    </div>
                     <div id="JellyfinShareLibraries"></div>
                     <p id="JellyfinShareLibrariesStatus" role="status"></p>
                     <div>
@@ -176,6 +184,9 @@
                 };
                 let revision = null;
                 let users = [];            // every enabled user
+                let ownerEditing = null;   // the saved ownerEditing, or null for sidecars before 3.1.0, which reject it
+                const ownerEditingContainer = page.querySelector('#JellyfinShareOwnerEditingContainer');
+                const ownerEditingSwitch = page.querySelector('#JellyfinShareOwnerEditing');
                 let loading = 0;           // increases with every load and save, so late answers are ignored
                 let previewRequest = 0;    // the same for previews
                 let previewTimer = null;
@@ -417,7 +428,9 @@
                         borrowersLabel.textContent = 'Can borrow' + after;
                         owners.textContent = names(result.owners);
                         const ownerIds = new Set(result.owners.map(u => u.id));
-                        viewers.textContent = names(result.access.filter(u => !ownerIds.has(u.id)));
+                        // Sidecar 3.1.0 lists viewers; before, derive them from access (all-library users included).
+                        viewers.textContent = names(Array.isArray(result.viewers) ? result.viewers
+                            : result.access.filter(u => !ownerIds.has(u.id)));
                         receivers.textContent = receiverNames(result.receivesFor);
                         borrowers.textContent = names(result.lendsTo || []);
                         const shown = result.problems.filter(p => p.code !== 'unconfigured');
@@ -461,10 +474,19 @@
                     }
                     return libraries;
                 };
+                const requestBody = withRevision => {
+                    const body = { libraries: collectSettings() };
+                    if (withRevision) body.revision = revision;
+                    if (ownerEditing !== null) body.ownerEditing = ownerEditingSwitch.checked;
+                    return JSON.stringify(body);
+                };
 
                 const showLibraries = data => {
                     revision = data.revision;
                     users = Array.isArray(data.users) ? data.users : [];
+                    ownerEditing = typeof data.ownerEditing === 'boolean' ? data.ownerEditing : null;
+                    ownerEditingContainer.hidden = ownerEditing === null;
+                    ownerEditingSwitch.checked = ownerEditing !== false;
                     dirty = false;
                     librariesList.replaceChildren(...data.libraries.map(renderLibrary));
                     saveButton.disabled = false;
@@ -491,7 +513,7 @@
                     ApiClient.fetch({
                         url: librariesUrl('/Preview'),
                         type: 'POST',
-                        data: JSON.stringify({ revision, libraries: collectSettings() }),
+                        data: requestBody(true),
                         contentType: 'application/json',
                         dataType: 'json',
                     })
@@ -530,6 +552,10 @@
                 };
 
                 page.querySelector('#JellyfinShareLibrariesReload').addEventListener('click', () => loadLibraries());
+                ownerEditingSwitch.addEventListener('change', () => {
+                    dirty = true;
+                    librariesStatus.textContent = ownerEditingSwitch.checked === ownerEditing ? '' : 'Unsaved changes.';
+                });
 
                 page.querySelector('#JellyfinShareLibrariesForm').addEventListener('submit', event => {
                     event.preventDefault();
@@ -541,7 +567,7 @@
                     ApiClient.fetch({
                         url: librariesUrl(),
                         type: 'PUT',
-                        data: JSON.stringify({ revision, libraries: collectSettings() }),
+                        data: requestBody(true),
                         contentType: 'application/json',
                         dataType: 'json',
                     })

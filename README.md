@@ -30,7 +30,7 @@ Since jellyfin-share 2.0.0 the plugin is the only way to use it: the sidecar's s
 ## Requirements
 
 - Jellyfin 12.4 or later
-- A running jellyfin-share sidecar reachable from the Jellyfin server, version 3.0.0 or later (plugin API v2). With older sidecars, the connection test and the settings page ask to update it; for those, use plugin 0.7.0.0
+- A running jellyfin-share sidecar reachable from the Jellyfin server, version 3.0.0 or later (plugin API v2). Personal settings and owner editing need 3.1.0. With older sidecars, the connection test and the settings page ask to update it; for those, use plugin 0.7.0.0
 
 ## Build
 
@@ -66,9 +66,9 @@ Updates appear in the catalog like those of other plugins. Third-party plugins r
 
 ### Install manually
 
-1. Create `plugins/JellyfinShare_0.8.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
+1. Create `plugins/JellyfinShare_0.9.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
 2. Copy `Jellyfin.Plugin.JellyfinShare.dll` into it, readable by the Jellyfin user.
-3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.8.0.0`.
+3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.9.0.0`.
 4. Configure the plugin as in step 3 above.
 
 ## Libraries
@@ -86,6 +86,8 @@ A share goes into a library of the same kind that the recipient **owns** and tha
 
 For each library, the page shows its owners, its viewers, whose shares land in it (and from whom, when that is not everyone, for example *Bob (from Alice)*), who can borrow from it, and any problem that keeps a setting from applying, for example an owner who lost access. While you change settings, these lines show the result after saving, in italics, before anything is saved. An owner who cannot apply is ignored; the other owners still count. Settings never move files: shares already made stay in place, and the current owners manage them.
 
+**Owner editing** (jellyfin-share 3.1.0; hidden with 3.0.0): with **Owners can change receiving and lending of their libraries** on (the default), owners change *Receives shares*, *Receives shares from*, *Lends to borrowers* and *Lends to* of the libraries they own from their own settings. Only administrators choose owners. Turn it off to keep these settings for administrators only.
+
 The sidecar stores the settings, by Jellyfin ID, so renaming users or libraries changes nothing; the plugin keeps no copy. Saving sends every configured library. Changes apply at once. If another administrator saved in the meantime, the page says so and reloads the settings, to be checked and saved again.
 
 When upgrading from jellyfin-share 2.x, the sidecar converts the old settings once: an automatic or specific owner becomes that owner, *Everyone who can open it* becomes everyone who could open the library at that moment, *Nobody* becomes a library without owners, and an automatic setting with zero or several users becomes not configured. Check the page after upgrading.
@@ -99,6 +101,15 @@ Only enabled users who cannot already open the library, do not have access to al
 Borrowers see every title in a lending library, including items nobody shared with them. Turn lending on only for libraries whose contents you are happy to show to those users.
 
 In Jellyfin Web, a **Borrow** button appears on the home page and the movie and show views when a library is lent to the user. Posters in the catalog load from Jellyfin's image endpoint, which serves images without authentication (verified on 12.4).
+
+## Personal settings
+
+With jellyfin-share 3.1.0, every user finds **Jellyfin Share** in their own settings (user menu → Settings), after Controls. It opens a dialog where they can:
+
+- hide the **Share** and **Borrow** buttons in Jellyfin Web. Nothing else changes: they still receive shares and are still offered as recipients;
+- as owners, change receiving and lending of their libraries, with the same summary as the administrator's page, unless an administrator turned owner editing off. Then the libraries are shown read-only.
+
+The dialog is part of the Web client served by the sidecar; the plugin forwards its requests.
 
 ## Deletion protection
 
@@ -136,7 +147,7 @@ The plugin authenticates the Jellyfin user and passes the verified user ID to th
 
 ## Endpoints
 
-Item and borrowing endpoints require a signed-in Jellyfin user (API keys are rejected with `user_required`). Library and status endpoints require a Jellyfin administrator. IDs are Jellyfin GUIDs.
+Item, borrowing and personal settings endpoints require a signed-in Jellyfin user (API keys are rejected with `user_required`). Library and status endpoints require a Jellyfin administrator. IDs are Jellyfin GUIDs.
 
 | Route | Purpose |
 |---|---|
@@ -149,6 +160,11 @@ Item and borrowing endpoints require a signed-in Jellyfin user (API keys are rej
 | `DELETE /JellyfinShare/Borrows/{itemId}` | Return it, identified by the item in the lending library |
 | `GET /JellyfinShare/Received/{itemId}` | Whether an item in the user's libraries was borrowed or shared with them (`404 not_received` otherwise) |
 | `DELETE /JellyfinShare/Received/{itemId}` | Return it, identified by the user's copy |
+| `GET /JellyfinShare/Me` | The user's own settings: preferences and the libraries they own (jellyfin-share 3.1.0) |
+| `PUT /JellyfinShare/Me/Libraries` | Change receiving and lending of libraries the user owns. JSON body, as the plugin API describes |
+| `POST /JellyfinShare/Me/Libraries/Preview` | The user's settings as that change would leave them, without saving |
+| `GET /JellyfinShare/Me/Preferences` | The user's preferences, such as `showControls` |
+| `PUT /JellyfinShare/Me/Preferences` | Change them. JSON body |
 | `GET /JellyfinShare/Libraries` | Library settings, with owners, receivers, senders, borrowers and problems. Administrators only |
 | `PUT /JellyfinShare/Libraries` | Replace the library settings. JSON body, as the plugin API describes; a library left out becomes not configured. Administrators only |
 | `POST /JellyfinShare/Libraries/Preview` | The libraries as the given settings would leave them, without saving. Same body as `PUT`, without a revision check. Administrators only |
@@ -163,7 +179,7 @@ Item, borrowing and library endpoints forward to the sidecar's [plugin API](http
 | 503 | `plugin_not_configured` | The sidecar URL or token is missing or invalid, or the sidecar rejected the token |
 | 502 | `sidecar_unavailable` | The sidecar cannot be reached or did not answer with JSON |
 | 504 | `sidecar_timeout` | The sidecar did not answer in time (15 seconds for reads, 120 for changes, including borrowing and returning). A change may still complete |
-| 400, 413 | `invalid_request` | `PUT /JellyfinShare/Libraries` and `POST /JellyfinShare/Libraries/Preview` only: the body is not UTF-8 or exceeds 1 MB. Other malformed bodies get the sidecar's `400 invalid_request` |
+| 400, 413 | `invalid_request` | Endpoints with a JSON body only: the body is not UTF-8 or exceeds 1 MB. Other malformed bodies get the sidecar's `400 invalid_request` |
 
 Jellyfin's own endpoints that delete media files answer `403 shared_item_protected` for items shared through a symlink (see [Deletion protection](#deletion-protection)).
 

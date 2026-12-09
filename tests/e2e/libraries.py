@@ -148,6 +148,50 @@ def test(args):
     code, _, _ = request(base, "GET", "/JellyfinShare/Catalog")
     check("borrowing needs a session", code == 401, f"{code}")
 
+    print("== Owner editing and personal settings (3.1.0)", flush=True)
+    body = parsed(request(base, "GET", "/JellyfinShare/Libraries", token=admin)[2]) or {}
+    check("the libraries report ownerEditing and viewers", body.get("ownerEditing") is True
+          and [u["name"] for u in entry(body, FAMILY).get("viewers", [])] == ["Alice", "Bob"], json.dumps(entry(body, FAMILY).get("viewers")))
+    settings = {l["id"]: l["setting"] for l in body.get("libraries", []) if l["setting"]}
+    code, _, data = put(admin, {"revision": body.get("revision"), "ownerEditing": False, "libraries": settings})
+    check("administrator turns owner editing off", code == 200 and (parsed(data) or {}).get("ownerEditing") is False
+          and fake_state(args.sidecar_container)["ownerEditing"] is False, f"{code}")
+    before = len(fake_state(args.sidecar_container)["me"])
+    code, headers, data = request(base, "GET", "/JellyfinShare/Me", token=carol)
+    check("any user reads their settings", code == 200 and (parsed(data) or {}).get("canEdit") is False
+          and headers.get("Cache-Control") == "no-store", f"{code} {data[:120]!r}")
+    code, _, data = put(carol, '{"showControls": false}', path="/JellyfinShare/Me/Preferences")
+    check("any user saves their preferences", code == 200 and (parsed(data) or {}).get("showControls") is False, f"{code}")
+    code, _, data = request(base, "GET", "/JellyfinShare/Me/Preferences", token=carol)
+    check("and reads them back", code == 200 and (parsed(data) or {}).get("showControls") is False, f"{code}")
+    raw = '{"revision": 1, "libraries": {"%s": {"lend": true}}}' % MOVIES_ALICE
+    code, _, data = put(carol, raw, path="/JellyfinShare/Me/Libraries")
+    check("with owner editing off: 403 owner_editing_disabled", code == 403 and (parsed(data) or {}).get("code") == "owner_editing_disabled", f"{code}")
+    code, _, data = put(carol, raw, path="/JellyfinShare/Me/Libraries/Preview", method="POST")
+    check("previews too", code == 403 and (parsed(data) or {}).get("code") == "owner_editing_disabled", f"{code}")
+    seen = fake_state(args.sidecar_container)["me"][before:]
+    check("the /me routes reach the sidecar as the user, with the bodies unchanged",
+          [(r["method"], r["path"], r["userId"]) for r in seen] == [
+              ("GET", "/plugin/v2/me", carol_id), ("PUT", "/plugin/v2/me/preferences", carol_id),
+              ("GET", "/plugin/v2/me/preferences", carol_id), ("PUT", "/plugin/v2/me/libraries", carol_id),
+              ("POST", "/plugin/v2/me/libraries/preview", carol_id)]
+          and seen[3]["body"] == raw and seen[1]["body"] == '{"showControls": false}', json.dumps(seen)[:300])
+    body = parsed(request(base, "GET", "/JellyfinShare/Libraries", token=admin)[2]) or {}
+    code, _, _ = put(admin, {"revision": body.get("revision"), "ownerEditing": True, "libraries": settings})
+    code, _, data = put(carol, raw, path="/JellyfinShare/Me/Libraries")
+    check("with owner editing on, a library the user does not own: 403 not_owner", code == 403 and (parsed(data) or {}).get("code") == "not_owner", f"{code}")
+    put(carol, '{"showControls": true}', path="/JellyfinShare/Me/Preferences")
+    code, _, _ = request(base, "GET", "/JellyfinShare/Me")
+    check("personal settings need a session", code == 401, f"{code}")
+    fake("/test/v30")
+    body = parsed(request(base, "GET", "/JellyfinShare/Libraries", token=admin)[2]) or {}
+    code, _, data = put(admin, {"revision": body.get("revision"), "ownerEditing": True, "libraries": settings})
+    check("3.0.0: no ownerEditing, and sending it answers 400", "ownerEditing" not in body
+          and code == 400 and (parsed(data) or {}).get("code") == "invalid_request", f"{code}")
+    code, _, data = request(base, "GET", "/JellyfinShare/Me", token=carol)
+    check("3.0.0: the personal settings answer 404 not_found", code == 404 and (parsed(data) or {}).get("code") == "not_found", f"{code}")
+    fake("/test/v31")
+
     print("== Sidecar versions", flush=True)
     for mode, want_status, want_code, advice in (
             ("too-old", 404, "not_found", "Update jellyfin-share to 3.0.0 or later."),

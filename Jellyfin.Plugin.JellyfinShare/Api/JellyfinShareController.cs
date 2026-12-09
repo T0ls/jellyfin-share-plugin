@@ -41,14 +41,22 @@ public class JellyfinShareController : ControllerBase
 
     private const string CatalogPath = "catalog";
 
+    private const string MePath = "me";
+
+    private const string MeLibrariesPath = "me/libraries";
+
+    private const string MeLibrariesPreviewPath = "me/libraries/preview";
+
+    private const string MePreferencesPath = "me/preferences";
+
     private const string SidecarTooOld = "The sidecar does not serve plugin API v2. Update jellyfin-share to 3.0.0 or later.";
 
     private const string PluginTooOld = "The sidecar no longer serves the plugin API this plugin uses. Update the Jellyfin Share plugin.";
 
     /// <summary>
-    /// Limit for the library settings body: far above any real number of libraries.
+    /// Limit for request bodies (library settings, preferences): far above any real number of libraries.
     /// </summary>
-    private const int MaxLibrariesBodyBytes = 1024 * 1024;
+    private const int MaxBodyBytes = 1024 * 1024;
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -311,7 +319,7 @@ public class JellyfinShareController : ControllerBase
     [Authorize(Policy = "RequiresElevation")]
     [Consumes(MediaTypeNames.Application.Json)]
     public Task<IActionResult> PutLibraries(CancellationToken cancellationToken)
-        => ForwardLibrarySettings(HttpMethod.Put, LibrariesPath, SidecarClient.ChangeTimeout, cancellationToken);
+        => ForwardBody(HttpMethod.Put, LibrariesPath, null, SidecarClient.ChangeTimeout, cancellationToken);
 
     /// <summary>
     /// Computes the libraries as the given settings would leave them, without saving anything.
@@ -326,7 +334,71 @@ public class JellyfinShareController : ControllerBase
     [Authorize(Policy = "RequiresElevation")]
     [Consumes(MediaTypeNames.Application.Json)]
     public Task<IActionResult> PreviewLibraries(CancellationToken cancellationToken)
-        => ForwardLibrarySettings(HttpMethod.Post, LibrariesPreviewPath, SidecarClient.ReadTimeout, cancellationToken);
+        => ForwardBody(HttpMethod.Post, LibrariesPreviewPath, null, SidecarClient.ReadTimeout, cancellationToken);
+
+    /// <summary>
+    /// Gets the current user's Jellyfin Share settings: their preferences and the libraries they own.
+    /// </summary>
+    /// <remarks>
+    /// For the settings page in the user's own preferences. A <c>404 not_found</c> means a sidecar before 3.1.0.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The settings from the sidecar, or an error.</returns>
+    [HttpGet("Me")]
+    [Authorize]
+    public Task<IActionResult> GetMe(CancellationToken cancellationToken)
+        => ForwardAsUser(HttpMethod.Get, MePath, SidecarClient.ReadTimeout, cancellationToken);
+
+    /// <summary>
+    /// Changes receiving and lending of libraries the current user owns.
+    /// </summary>
+    /// <remarks>
+    /// The JSON body, <c>{"revision": n, "libraries": {"id": {"receive": ..., "lend": ...}}}</c>, is forwarded
+    /// unchanged; the sidecar validates it and answers <c>403 owner_editing_disabled</c> when the administrator turned
+    /// owner editing off.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The settings after the change, as for <see cref="GetMe"/>, or an error.</returns>
+    [HttpPut("Me/Libraries")]
+    [Authorize]
+    [Consumes(MediaTypeNames.Application.Json)]
+    public Task<IActionResult> PutMyLibraries(CancellationToken cancellationToken)
+        => ForwardBodyAsUser(HttpMethod.Put, MeLibrariesPath, SidecarClient.ChangeTimeout, cancellationToken);
+
+    /// <summary>
+    /// Computes the current user's settings as <see cref="PutMyLibraries"/> would leave them, without saving.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The previewed settings, as for <see cref="GetMe"/>, or an error.</returns>
+    [HttpPost("Me/Libraries/Preview")]
+    [Authorize]
+    [Consumes(MediaTypeNames.Application.Json)]
+    public Task<IActionResult> PreviewMyLibraries(CancellationToken cancellationToken)
+        => ForwardBodyAsUser(HttpMethod.Post, MeLibrariesPreviewPath, SidecarClient.ReadTimeout, cancellationToken);
+
+    /// <summary>
+    /// Gets the current user's preferences, such as whether the Web client shows its buttons.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The preferences from the sidecar, or an error.</returns>
+    [HttpGet("Me/Preferences")]
+    [Authorize]
+    public Task<IActionResult> GetMyPreferences(CancellationToken cancellationToken)
+        => ForwardAsUser(HttpMethod.Get, MePreferencesPath, SidecarClient.ReadTimeout, cancellationToken);
+
+    /// <summary>
+    /// Changes the current user's preferences.
+    /// </summary>
+    /// <remarks>
+    /// The JSON body, for example <c>{"showControls": false}</c>, is forwarded unchanged; the sidecar validates it.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The stored preferences, or an error.</returns>
+    [HttpPut("Me/Preferences")]
+    [Authorize]
+    [Consumes(MediaTypeNames.Application.Json)]
+    public Task<IActionResult> PutMyPreferences(CancellationToken cancellationToken)
+        => ForwardBodyAsUser(HttpMethod.Put, MePreferencesPath, SidecarClient.ReadTimeout, cancellationToken);
 
     private static string FormatId(Guid id) => id.ToString("N", CultureInfo.InvariantCulture);
 
@@ -355,16 +427,27 @@ public class JellyfinShareController : ControllerBase
         => Guid.TryParse(user.FindFirst(UserIdClaim)?.Value, out var id) && id != Guid.Empty ? id : null;
 
     /// <summary>
-    /// Forwards a library settings body unchanged. The sidecar validates it; the plugin only bounds its size
-    /// and requires UTF-8.
+    /// Forwards a JSON body as the signed-in user, as <see cref="ForwardBody"/> does.
     /// </summary>
-    private async Task<IActionResult> ForwardLibrarySettings(
+    private Task<IActionResult> ForwardBodyAsUser(HttpMethod method, string path, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var userId = GetUserId(User);
+        return userId is null
+            ? Task.FromResult<IActionResult>(UserRequired())
+            : ForwardBody(method, path, userId, timeout, cancellationToken);
+    }
+
+    /// <summary>
+    /// Forwards a JSON body unchanged. The sidecar validates it; the plugin only bounds its size and requires UTF-8.
+    /// </summary>
+    private async Task<IActionResult> ForwardBody(
         HttpMethod method,
         string path,
+        Guid? userId,
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        if (Request.ContentLength > MaxLibrariesBodyBytes)
+        if (Request.ContentLength > MaxBodyBytes)
         {
             return TooLarge();
         }
@@ -374,7 +457,7 @@ public class JellyfinShareController : ControllerBase
         int read;
         while ((read = await Request.Body.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
         {
-            if (buffer.Length + read > MaxLibrariesBodyBytes)
+            if (buffer.Length + read > MaxBodyBytes)
             {
                 return TooLarge();
             }
@@ -389,31 +472,32 @@ public class JellyfinShareController : ControllerBase
         }
         catch (DecoderFallbackException)
         {
-            return Error(StatusCodes.Status400BadRequest, ErrorCodes.InvalidRequest, "The library settings are not valid UTF-8.");
+            return Error(StatusCodes.Status400BadRequest, ErrorCodes.InvalidRequest, "The request body is not valid UTF-8.");
         }
 
-        return await Forward(method, path, null, body, timeout, cancellationToken).ConfigureAwait(false);
+        return await Forward(method, path, userId, body, timeout, cancellationToken).ConfigureAwait(false);
 
         ObjectResult TooLarge() => Error(
             StatusCodes.Status413PayloadTooLarge,
             ErrorCodes.InvalidRequest,
-            "The library settings are too large.");
+            "The request body is too large.");
     }
 
     private Task<IActionResult> ForwardAsUser(HttpMethod method, string path, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        // API keys authenticate without a user; sharing always acts as a user.
         var userId = GetUserId(User);
-        if (userId is null)
-        {
-            Response.Headers.CacheControl = "no-store";
-            return Task.FromResult<IActionResult>(Error(
-                StatusCodes.Status403Forbidden,
-                ErrorCodes.UserRequired,
-                "Sharing and borrowing require signing in as a Jellyfin user."));
-        }
+        return userId is null
+            ? Task.FromResult<IActionResult>(UserRequired())
+            : Forward(method, path, userId, null, timeout, cancellationToken);
+    }
 
-        return Forward(method, path, userId, null, timeout, cancellationToken);
+    /// <summary>
+    /// API keys authenticate without a user; sharing, borrowing and personal settings always act as a user.
+    /// </summary>
+    private ObjectResult UserRequired()
+    {
+        Response.Headers.CacheControl = "no-store";
+        return Error(StatusCodes.Status403Forbidden, ErrorCodes.UserRequired, "Sharing and borrowing require signing in as a Jellyfin user.");
     }
 
     private async Task<IActionResult> Forward(

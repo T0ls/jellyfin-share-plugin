@@ -20,6 +20,15 @@ CHROME_PID=
 
 cleanup() {
     [ -n "$CHROME_PID" ] && kill "$CHROME_PID" 2>/dev/null || true
+    if [ "${status:-0}" != 0 ]; then
+        echo "== Sidecar log (errors)"
+        # The last frames and the exception of each traceback, and other errors.
+        docker logs "$NAME-sidecar" 2>&1 | awk '
+            /^Traceback/ { tb = 1; n = 0; next }
+            tb && /^[^ ]/ { for (i = (n > 8 ? n - 8 : 0); i < n; i++) print buf[i]; print; print "--"; tb = 0; next }
+            tb { buf[n++] = $0; next }
+            / ERROR/ && !/Exception in ASGI application/ { print }' | tail -60 || true
+    fi
     docker rm -f "$NAME-jellyfin" "$NAME-sidecar" >/dev/null 2>&1 || true
     docker network rm "$NAME" >/dev/null 2>&1 || true
     docker rmi "$NAME-sidecar" >/dev/null 2>&1 || true

@@ -128,12 +128,84 @@ public class ControllerTests
     [InlineData(nameof(JellyfinShareController.ReturnBorrow))]
     [InlineData(nameof(JellyfinShareController.GetReceived))]
     [InlineData(nameof(JellyfinShareController.ReturnReceived))]
+    [InlineData(nameof(JellyfinShareController.GetMe))]
+    [InlineData(nameof(JellyfinShareController.PutMyLibraries))]
+    [InlineData(nameof(JellyfinShareController.PreviewMyLibraries))]
+    [InlineData(nameof(JellyfinShareController.GetMyPreferences))]
+    [InlineData(nameof(JellyfinShareController.PutMyPreferences))]
     public void BorrowingRoutesAreForAnyUser(string action)
     {
         var attribute = typeof(JellyfinShareController).GetMethod(action)!
             .GetCustomAttributes(typeof(AuthorizeAttribute), false).Cast<AuthorizeAttribute>().Single();
 
         Assert.Null(attribute.Policy);
+    }
+
+    [Fact]
+    public async Task ForwardsPersonalSettingsAsTheSignedInUser()
+    {
+        const string Libraries = "{\"revision\": 7, \"libraries\": {\"11111111111111111111111111111111\": {\"lend\": true, \"x\": \"Ä\"}}}";
+        const string Preferences = "{\"showControls\": false}";
+
+        await Controller().GetMe(CancellationToken.None);
+        await Controller(body: Libraries).PutMyLibraries(CancellationToken.None);
+        await Controller(body: Libraries).PreviewMyLibraries(CancellationToken.None);
+        await Controller().GetMyPreferences(CancellationToken.None);
+        await Controller(body: Preferences).PutMyPreferences(CancellationToken.None);
+
+        const string Base = "http://sidecar:8000/plugin/v2/";
+        Assert.Collection(
+            _sidecar.Requests,
+            r => Assert.Equal((HttpMethod.Get, Base + "me", (string?)null), (r.Method, r.Uri.ToString(), r.Body)),
+            r => Assert.Equal((HttpMethod.Put, Base + "me/libraries", (string?)Libraries), (r.Method, r.Uri.ToString(), r.Body)),
+            r => Assert.Equal((HttpMethod.Post, Base + "me/libraries/preview", (string?)Libraries), (r.Method, r.Uri.ToString(), r.Body)),
+            r => Assert.Equal((HttpMethod.Get, Base + "me/preferences", (string?)null), (r.Method, r.Uri.ToString(), r.Body)),
+            r => Assert.Equal((HttpMethod.Put, Base + "me/preferences", (string?)Preferences), (r.Method, r.Uri.ToString(), r.Body)));
+        Assert.All(_sidecar.Requests, r => Assert.Equal("b96b149793e4425e80278cf422dc3e26", r.UserId));
+    }
+
+    [Fact]
+    public async Task PersonalSettingsRequireAUser()
+    {
+        AssertError(await Controller(signedIn: false).GetMe(CancellationToken.None), 403, ErrorCodes.UserRequired);
+        AssertError(await Controller(signedIn: false, body: "{}").PutMyLibraries(CancellationToken.None), 403, ErrorCodes.UserRequired);
+        AssertError(await Controller(signedIn: false, body: "{}").PutMyPreferences(CancellationToken.None), 403, ErrorCodes.UserRequired);
+        Assert.Empty(_sidecar.Requests);
+    }
+
+    [Fact]
+    public async Task PersonalSettingsBodiesAreBoundedAndUtf8()
+    {
+        var body = "{\"x\":\"" + new string('a', 1024 * 1024) + "\"}";
+        AssertError(await Controller(body: body).PutMyLibraries(CancellationToken.None), 413, ErrorCodes.InvalidRequest);
+        AssertError(await Controller(body: body, sendLength: false).PreviewMyLibraries(CancellationToken.None), 413, ErrorCodes.InvalidRequest);
+        var controller = Controller();
+        controller.Request.Body = new MemoryStream([0x7b, 0xff, 0x7d]);
+        AssertError(await controller.PutMyPreferences(CancellationToken.None), 400, ErrorCodes.InvalidRequest);
+        Assert.Empty(_sidecar.Requests);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, "{\"code\":\"owner_editing_disabled\",\"message\":\"An administrator turned owner editing off\"}")]
+    [InlineData(HttpStatusCode.Forbidden, "{\"code\":\"not_owner\",\"message\":\"You do not own this library\"}")]
+    [InlineData(HttpStatusCode.Conflict, "{\"code\":\"conflict\",\"message\":\"The settings changed\"}")]
+    [InlineData(HttpStatusCode.NotFound, "{\"code\":\"not_found\",\"message\":\"Not found\"}")]
+    public async Task PassesPersonalSettingsErrorsThrough(HttpStatusCode status, string body)
+    {
+        // not_found: a sidecar before 3.1.0, so the client hides the personal settings.
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(status, body));
+
+        var result = Assert.IsType<ContentResult>(await Controller(body: "{}").PutMyLibraries(CancellationToken.None));
+
+        Assert.Equal(((int)status, body), (result.StatusCode, result.Content));
+    }
+
+    [Fact]
+    public async Task PersonalSettingsTurnSidecar401Into503()
+    {
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(HttpStatusCode.Unauthorized, "{\"code\":\"unauthorized\"}"));
+
+        AssertError(await Controller().GetMyPreferences(CancellationToken.None), 503, ErrorCodes.NotConfigured);
     }
 
     [Fact]
