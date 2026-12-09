@@ -39,6 +39,8 @@ public class JellyfinShareController : ControllerBase
 
     private const string LibrariesPreviewPath = "libraries/preview";
 
+    private const string CatalogPath = "catalog";
+
     /// <summary>
     /// Limit for the library settings body: far above any real number of libraries.
     /// </summary>
@@ -180,6 +182,94 @@ public class JellyfinShareController : ControllerBase
         => ForwardAsUser(HttpMethod.Delete, SharePath(itemId, recipientId), SidecarClient.ChangeTimeout, cancellationToken);
 
     /// <summary>
+    /// Lists the libraries the current user can borrow from.
+    /// </summary>
+    /// <remarks>
+    /// Empty when nothing is lent to the user. A <c>404 not_found</c> means a sidecar without borrowing
+    /// (before 2.3.0), so the client hides it.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The lending libraries from the sidecar, or an error.</returns>
+    [HttpGet("Catalog")]
+    [Authorize]
+    public Task<IActionResult> GetCatalog(CancellationToken cancellationToken)
+        => ForwardAsUser(HttpMethod.Get, CatalogPath, SidecarClient.ReadTimeout, cancellationToken);
+
+    /// <summary>
+    /// Gets one page of the movies or series of a library lent to the current user.
+    /// </summary>
+    /// <remarks>
+    /// Only <c>search</c>, <c>startIndex</c> and <c>limit</c> are forwarded; the sidecar validates them and
+    /// answers <c>400 invalid_request</c> for malformed values.
+    /// </remarks>
+    /// <param name="libraryId">The lending library's ID.</param>
+    /// <param name="search">Text to search for, matched by Jellyfin.</param>
+    /// <param name="startIndex">Index of the first item.</param>
+    /// <param name="limit">Maximum number of items.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The page from the sidecar, or an error.</returns>
+    [HttpGet("Catalog/{libraryId:guid}")]
+    [Authorize]
+    public Task<IActionResult> GetCatalogLibrary(
+        [FromRoute] Guid libraryId,
+        [FromQuery] string? search,
+        [FromQuery] string? startIndex,
+        [FromQuery] string? limit,
+        CancellationToken cancellationToken)
+    {
+        var query = new StringBuilder();
+        AddQuery(query, "search", search);
+        AddQuery(query, "startIndex", startIndex);
+        AddQuery(query, "limit", limit);
+        var path = CatalogPath + "/" + FormatId(libraryId) + query;
+        return ForwardAsUser(HttpMethod.Get, path, SidecarClient.ReadTimeout, cancellationToken);
+    }
+
+    /// <summary>
+    /// Borrows an item from a library lent to the current user.
+    /// </summary>
+    /// <param name="itemId">The item in the lending library. Episodes and seasons resolve to their series.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The borrow state after the change, or an error.</returns>
+    [HttpPut("Borrows/{itemId:guid}")]
+    [Authorize]
+    public Task<IActionResult> Borrow([FromRoute] Guid itemId, CancellationToken cancellationToken)
+        => ForwardAsUser(HttpMethod.Put, BorrowPath(itemId), SidecarClient.ChangeTimeout, cancellationToken);
+
+    /// <summary>
+    /// Returns a borrowed or received item, identified by the item in the lending library.
+    /// </summary>
+    /// <param name="itemId">The item in the lending library.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The borrow state after the change, or an error.</returns>
+    [HttpDelete("Borrows/{itemId:guid}")]
+    [Authorize]
+    public Task<IActionResult> ReturnBorrow([FromRoute] Guid itemId, CancellationToken cancellationToken)
+        => ForwardAsUser(HttpMethod.Delete, BorrowPath(itemId), SidecarClient.ChangeTimeout, cancellationToken);
+
+    /// <summary>
+    /// Tells whether an item in the current user's libraries is a borrow or a share they received.
+    /// </summary>
+    /// <param name="itemId">The item as the user sees it.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The received state, <c>404 not_received</c>, or another error.</returns>
+    [HttpGet("Received/{itemId:guid}")]
+    [Authorize]
+    public Task<IActionResult> GetReceived([FromRoute] Guid itemId, CancellationToken cancellationToken)
+        => ForwardAsUser(HttpMethod.Get, ReceivedPath(itemId), SidecarClient.ReadTimeout, cancellationToken);
+
+    /// <summary>
+    /// Returns a borrowed or received item, identified by the user's copy.
+    /// </summary>
+    /// <param name="itemId">The item as the user sees it.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The received state after the change, or an error.</returns>
+    [HttpDelete("Received/{itemId:guid}")]
+    [Authorize]
+    public Task<IActionResult> ReturnReceived([FromRoute] Guid itemId, CancellationToken cancellationToken)
+        => ForwardAsUser(HttpMethod.Delete, ReceivedPath(itemId), SidecarClient.ChangeTimeout, cancellationToken);
+
+    /// <summary>
     /// Gets the movie and series libraries with their ownership settings, owners, receivers and problems.
     /// </summary>
     /// <remarks>
@@ -223,11 +313,28 @@ public class JellyfinShareController : ControllerBase
     public Task<IActionResult> PreviewLibraries(CancellationToken cancellationToken)
         => ForwardLibrarySettings(HttpMethod.Post, LibrariesPreviewPath, SidecarClient.ReadTimeout, cancellationToken);
 
-    private static string ItemPath(Guid itemId)
-        => "items/" + itemId.ToString("N", CultureInfo.InvariantCulture);
+    private static string FormatId(Guid id) => id.ToString("N", CultureInfo.InvariantCulture);
 
-    private static string SharePath(Guid itemId, Guid recipientId)
-        => ItemPath(itemId) + "/shares/" + recipientId.ToString("N", CultureInfo.InvariantCulture);
+    private static string ItemPath(Guid itemId) => "items/" + FormatId(itemId);
+
+    private static string SharePath(Guid itemId, Guid recipientId) => ItemPath(itemId) + "/shares/" + FormatId(recipientId);
+
+    private static string BorrowPath(Guid itemId) => "borrows/" + FormatId(itemId);
+
+    private static string ReceivedPath(Guid itemId) => "received/" + FormatId(itemId);
+
+    /// <summary>
+    /// Appends a query parameter, percent-encoded, unless the client left it out.
+    /// </summary>
+    private static void AddQuery(StringBuilder query, string name, string? value)
+    {
+        if (value is null)
+        {
+            return;
+        }
+
+        query.Append(query.Length == 0 ? '?' : '&').Append(name).Append('=').Append(Uri.EscapeDataString(value));
+    }
 
     private static Guid? GetUserId(ClaimsPrincipal user)
         => Guid.TryParse(user.FindFirst(UserIdClaim)?.Value, out var id) && id != Guid.Empty ? id : null;
@@ -285,8 +392,10 @@ public class JellyfinShareController : ControllerBase
         if (userId is null)
         {
             Response.Headers.CacheControl = "no-store";
-            return Task.FromResult<IActionResult>(
-                Error(StatusCodes.Status403Forbidden, ErrorCodes.UserRequired, "Sharing requires signing in as a Jellyfin user."));
+            return Task.FromResult<IActionResult>(Error(
+                StatusCodes.Status403Forbidden,
+                ErrorCodes.UserRequired,
+                "Sharing and borrowing require signing in as a Jellyfin user."));
         }
 
         return Forward(method, path, userId, null, timeout, cancellationToken);

@@ -107,5 +107,26 @@ else:
 for name, item in (("movie", movie), ("series", series)):
     code, _, _ = request(base, "DELETE", f"/JellyfinShare/Items/{item['Id']}/Shares/{users['bob']}", token=alice)
     check(f"{mode}: alice unshares the {name}", code == 200, f"{code}")
+if mode == "symlink":
+    # A borrow (sidecar 2.3.0) is a symlink share that bob made himself: the same protection applies.
+    libraries = call(base, "GET", "/JellyfinShare/Libraries", token=admin)
+    code, _, _ = request(base, "PUT", "/JellyfinShare/Libraries", token=admin, raw=json.dumps({
+        "revision": libraries["revision"],
+        "libraries": {folders["alice movies"]: {"mode": "auto", "lend": True}}}).encode())
+    check("symlink: alice's movies are lent", code == 200, f"{code}")
+    bob_movies = lambda: [i for i in items(bob, users["bob"], "Movie") if (i.get("Path") or "").startswith("/media/bob/")]
+    for _ in range(120):  # the unshared movie leaves bob's library first
+        if not bob_movies():
+            break
+        time.sleep(1)
+    code, _, _ = request(base, "PUT", f"/JellyfinShare/Borrows/{movie['Id']}", token=bob)
+    check("symlink: bob borrows the movie", code == 200 and os.path.islink(os.path.join(media, "bob/movies/Film (2020)")), f"{code}")
+    borrowed = wait_items(bob, users["bob"], "Movie", "/media/bob/", 1)[0]
+    code, error = delete(f"/Items/{borrowed['Id']}")
+    check("symlink: deleting the borrowed movie is refused", code == 403 and error == "shared_item_protected", f"{code} {error}")
+    check("symlink: alice's movie is intact after the borrow", os.path.isfile(ALICE_MOVIE))
+    code, _, _ = request(base, "DELETE", f"/JellyfinShare/Borrows/{movie['Id']}", token=bob)
+    check("symlink: bob returns the movie", code == 200 and not os.path.lexists(os.path.join(media, "bob/movies/Film (2020)")), f"{code}")
+
 check(f"{mode}: alice's files are intact at the end", os.path.isfile(ALICE_EPISODE) and os.path.isfile(ALICE_MOVIE))
 sys.exit(1 if e2e.failures else 0)

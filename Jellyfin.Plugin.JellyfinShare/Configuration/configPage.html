@@ -86,6 +86,12 @@
                         who shares. Users with access to all libraries never receive shares. Settings are stored by
                         the sidecar and apply at once.
                     </p>
+                    <p class="fieldDescription" id="JellyfinShareLendingHelp" hidden>
+                        A library that lends lets users who cannot open it browse its titles and borrow items into a
+                        receiving library of their own, without asking an owner. Borrowers see every movie or series
+                        title in it, so turn lending on only for libraries whose contents you are happy to show.
+                        Owners see borrowers in the share dialog and can remove a borrow there.
+                    </p>
                     <div id="JellyfinShareLibraries"></div>
                     <p id="JellyfinShareLibrariesStatus" role="status"></p>
                     <div>
@@ -158,6 +164,7 @@
                 const previewDelay = 300;
                 let revision = null;
                 let senders = null;       // every enabled user, from sidecars that support receiveFrom (2.2.0)
+                let lending = false;      // whether the sidecar takes lend and lendTo ("lend" in features, 2.3.0)
                 let loading = 0;          // increases with every load and save, so late answers are ignored
                 let previewRequest = 0;   // the same for previews
                 let previewTimer = null;
@@ -177,6 +184,8 @@
                     : 'Nobody';
                 const senderKey = setting => setting.receive !== false && Array.isArray(setting.receiveFrom)
                     ? [...setting.receiveFrom].sort().join(',') : null;
+                const borrowerKey = setting => setting.lend === true && Array.isArray(setting.lendTo)
+                    ? [...setting.lendTo].sort().join(',') : null;
 
                 // Turns a failed ApiClient.fetch (a Response) into the plugin's {code, message} error body.
                 const readError = async failure => {
@@ -209,7 +218,35 @@
                     return template.content.firstElementChild;
                 };
                 const sameSetting = (a, b) => a.mode === b.mode && (a.receive !== false) === (b.receive !== false)
-                    && (a.mode !== 'user' || a.userId === b.userId) && senderKey(a) === senderKey(b);
+                    && (a.mode !== 'user' || a.userId === b.userId) && senderKey(a) === senderKey(b)
+                    && (a.lend === true) === (b.lend === true) && borrowerKey(a) === borrowerKey(b);
+
+                // A checkbox per enabled user, for receiveFrom and lendTo. IDs saved earlier for users who were deleted
+                // or disabled since stay checked: the sidecar keeps and ignores them.
+                const userChoice = (idPrefix, className, saved, note) => {
+                    const list = element('div', { className: 'jfs-senders' }, [
+                        element('p', { className: 'jfs-senders-note', textContent: note })]);
+                    const boxes = [];
+                    const add = (userId, label, checked) => {
+                        const box = fromHtml('<div class="checkboxContainer"><label>'
+                            + '<input type="checkbox" is="emby-checkbox" /><span></span></label></div>');
+                        const input = box.querySelector('input');
+                        input.classList.add(className);
+                        input.id = idPrefix + userId;
+                        input.value = userId;
+                        input.checked = checked;
+                        box.querySelector('span').textContent = label;
+                        boxes.push(input);
+                        list.append(box);
+                    };
+                    for (const user of senders || []) {
+                        add(user.id, user.name, !!saved && saved.includes(user.id));
+                    }
+                    for (const userId of saved || []) {
+                        if (!(senders || []).some(u => u.id === userId)) add(userId, 'Removed or disabled user', true);
+                    }
+                    return { list, boxes };
+                };
 
                 const renderLibrary = library => {
                     const saved = library.setting || { mode: 'auto', receive: true };
@@ -260,38 +297,51 @@
                         element('option', { value: 'some', textContent: 'Only the users chosen below' }));
                     const savedSenders = saved.receive !== false && Array.isArray(saved.receiveFrom) ? saved.receiveFrom : null;
                     from.value = savedSenders ? 'some' : 'all';
-                    const senderList = element('div', { className: 'jfs-senders' }, [
-                        element('p', { className: 'jfs-senders-note', textContent: 'Shares from these users land in this library. With none chosen, it receives from nobody.' })]);
-                    const senderBoxes = [];
-                    const addSender = (senderId, label, checked) => {
-                        const box = fromHtml('<div class="checkboxContainer"><label>'
-                            + '<input type="checkbox" is="emby-checkbox" class="jfs-sender" /><span></span></label></div>');
-                        const input = box.querySelector('input');
-                        input.id = id + '-from-' + senderId;
-                        input.value = senderId;
-                        input.checked = checked;
-                        box.querySelector('span').textContent = label;
-                        senderBoxes.push(input);
-                        senderList.append(box);
-                    };
-                    for (const sender of senders || []) {
-                        addSender(sender.id, sender.name, !!savedSenders && savedSenders.includes(sender.id));
-                    }
-                    for (const senderId of savedSenders || []) {
-                        // Kept by the sidecar but ignored: the user was deleted or disabled.
-                        if (!(senders || []).some(u => u.id === senderId)) addSender(senderId, 'Removed or disabled user', true);
-                    }
+                    const senderChoice = userChoice(id + '-from-', 'jfs-sender', savedSenders,
+                        'Shares from these users land in this library. With none chosen, it receives from nobody.');
+                    const senderList = senderChoice.list;
+                    const senderBoxes = senderChoice.boxes;
                     const showSenders = () => {
                         fromContainer.hidden = !senders || !receive.checked;
                         senderList.hidden = fromContainer.hidden || from.value !== 'some';
                     };
                     showSenders();
 
+                    // Lending (sidecar 2.3.0): users who cannot open this library may borrow its items. Shown only
+                    // when the sidecar lists "lend" in features; older sidecars reject lend.
+                    const lendContainer = fromHtml('<div class="jfs-toggle"><label class="jfs-switch">'
+                        + '<input type="checkbox" role="switch" class="jfs-lend" /><span>Lends to borrowers</span></label></div>');
+                    const lend = lendContainer.querySelector('input');
+                    lend.id = id + '-lend';
+                    lend.checked = saved.lend === true;
+                    const toContainer = fromHtml('<div class="selectContainer"><label class="selectLabel">Lends to</label>'
+                        + '<select is="emby-select" class="jfs-to"></select></div>');
+                    const to = toContainer.querySelector('select');
+                    to.id = id + '-to';
+                    toContainer.querySelector('label').htmlFor = to.id;
+                    to.append(element('option', { value: 'all', textContent: 'Everyone' }),
+                        element('option', { value: 'some', textContent: 'Only the users chosen below' }));
+                    const savedBorrowers = saved.lend === true && Array.isArray(saved.lendTo) ? saved.lendTo : null;
+                    to.value = savedBorrowers ? 'some' : 'all';
+                    const borrowerChoice = userChoice(id + '-to-', 'jfs-borrower', savedBorrowers,
+                        'These users can browse this library and borrow its items into a library of their own. With none chosen, it lends to nobody.');
+                    const borrowerList = borrowerChoice.list;
+                    const borrowerBoxes = borrowerChoice.boxes;
+                    const lendRow = element('div', { className: 'jfs-receive-row' }, [lendContainer, toContainer]);
+                    const showBorrowers = () => {
+                        lendRow.hidden = !lending;
+                        toContainer.hidden = !lending || !lend.checked;
+                        borrowerList.hidden = toContainer.hidden || to.value !== 'some';
+                    };
+                    showBorrowers();
+
                     const unsaved = element('span', { className: 'jfs-badge jfs-badge-unsaved', textContent: 'Unsaved', hidden: true });
                     const ownersLabel = element('dt');
                     const owners = element('dd', { className: 'jfs-owners' });
                     const receiversLabel = element('dt');
                     const receivers = element('dd', { className: 'jfs-receivers' });
+                    const borrowersLabel = element('dt', { hidden: !lending });
+                    const borrowers = element('dd', { className: 'jfs-borrowers', hidden: !lending });
                     const problems = element('ul', { className: 'jfs-problems' });
 
                     const node = element('section', { className: 'jfs-library' }, [
@@ -307,7 +357,10 @@
                             element('div', { className: 'jfs-fields' }, [modeContainer, userContainer]),
                             element('div', { className: 'jfs-receive-row' }, [receiveContainer, fromContainer]),
                             senderList,
-                            element('dl', { className: 'jfs-summary' }, [ownersLabel, owners, receiversLabel, receivers]),
+                            lendRow,
+                            borrowerList,
+                            element('dl', { className: 'jfs-summary' },
+                                [ownersLabel, owners, receiversLabel, receivers, borrowersLabel, borrowers]),
                             problems,
                         ]),
                     ]);
@@ -318,12 +371,20 @@
                         if (senders && receive.checked && from.value === 'some') {
                             value.receiveFrom = senderBoxes.filter(box => box.checked).map(box => box.value).sort();
                         }
+                        if (lending) {
+                            // Always sent: a library left without lend stops lending.
+                            value.lend = lend.checked;
+                            if (lend.checked && to.value === 'some') {
+                                value.lendTo = borrowerBoxes.filter(box => box.checked).map(box => box.value).sort();
+                            }
+                        }
                         return value;
                     };
                     // Shows what the sidecar derives: as saved, or as a preview of unsaved changes. A preview that
                     // matches the saved result shows as the current state, since nothing changes for this library.
                     const summary = result => JSON.stringify([result.owners.map(u => u.id),
                         result.receivesFor.map(u => [u.id, Array.isArray(u.from) ? u.from.map(f => f.id) : null]),
+                        (result.lendsTo || []).map(u => u.id),
                         result.problems.map(p => p.code + ' ' + p.message)]);
                     const savedSummary = summary(library);
                     node.showResult = (result, preview) => {
@@ -333,6 +394,8 @@
                         receiversLabel.textContent = preview ? 'Receives shares for (after saving)' : 'Receives shares for';
                         owners.textContent = names(result.owners);
                         receivers.textContent = receiverNames(result.receivesFor);
+                        borrowersLabel.textContent = preview ? 'Can borrow (after saving)' : 'Can borrow';
+                        borrowers.textContent = names(result.lendsTo || []);
                         problems.replaceChildren(...result.problems.map(p => element('li', { textContent: p.message })));
                         problems.hidden = !result.problems.length;
                     };
@@ -341,7 +404,9 @@
                     mode.addEventListener('change', showUser);
                     receive.addEventListener('change', showSenders);
                     from.addEventListener('change', showSenders);
-                    for (const input of [mode, user, receive, from, ...senderBoxes]) {
+                    lend.addEventListener('change', showBorrowers);
+                    to.addEventListener('change', showBorrowers);
+                    for (const input of [mode, user, receive, from, ...senderBoxes, lend, to, ...borrowerBoxes]) {
                         input.addEventListener('change', markUnsaved);
                         input.addEventListener('change', settingsChanged);
                     }
@@ -364,6 +429,8 @@
                 const showLibraries = data => {
                     revision = data.revision;
                     senders = Array.isArray(data.users) ? data.users : null;
+                    lending = !!senders && Array.isArray(data.features) && data.features.includes('lend');
+                    page.querySelector('#JellyfinShareLendingHelp').hidden = !lending;
                     dirty = false;
                     librariesList.replaceChildren(...data.libraries.map(renderLibrary));
                     saveButton.disabled = false;

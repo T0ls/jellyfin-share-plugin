@@ -1,6 +1,6 @@
 // Drives headless Chrome over the DevTools protocol, with no dependencies: signs in as the administrator,
-// opens the plugin's settings page and changes library ownership against fake_sidecar.py, including a save
-// that conflicts with another administrator's. Run through run-libraries.sh.
+// opens the plugin's settings page and changes library ownership and lending against fake_sidecar.py,
+// including a save that conflicts with another administrator's and a sidecar without lending. Run through run-libraries.sh.
 // Usage: node libraries.mjs <debugging port> <Jellyfin URL> <fake sidecar container> <screenshot path>
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -56,7 +56,7 @@ const library = name => `[...document.querySelectorAll('${page} .jfs-library')].
 const text = name => `${library(name)}?.textContent`;
 // The summary of a library as "label: value. label: value.", for example "Can share now: Alice. Receives shares for: Alice."
 const summary = name => `(() => {
-    const items = [...(${library(name)}?.querySelector('.jfs-summary')?.children || [])];
+    const items = [...(${library(name)}?.querySelector('.jfs-summary')?.children || [])].filter(e => !e.hidden);
     let out = '';
     for (let i = 0; i + 1 < items.length; i += 2) out += items[i].textContent + ': ' + items[i + 1].textContent + '. ';
     return out;
@@ -150,25 +150,56 @@ try {
     check('changed libraries are marked unsaved, others are not', await evaluate(unsaved('Family Movies'))
         && await evaluate(unsaved('Shows Bob')) && !(await evaluate(unsaved('Movies Alice'))));
     check('a library whose result does not change shows the current state',
-        (await evaluate(summary('Movies Alice'))) === 'Can share now: Alice. Receives shares for: Nobody. ', await evaluate(summary('Movies Alice')));
+        (await evaluate(summary('Movies Alice'))) === 'Can share now: Alice. Receives shares for: Nobody. Can borrow: Nobody. ',
+        await evaluate(summary('Movies Alice')));
     check('the page says the changes are unsaved', (await evaluate(statusText)).startsWith('Unsaved changes.'), await evaluate(statusText));
     check('turning receiving off hides the senders',
         await evaluate(`${library('Shows Bob')}.querySelector('.jfs-from').closest('.selectContainer').hidden`));
     await evaluate(`[...${library('Movies Alice')}.querySelectorAll('.jfs-sender')].find(b => b.value === '${B}').click()`);
     await waitFor(`${summary('Movies Alice')}.includes('Receives shares for (after saving): Alice (from Bob).')`, 'the preview of a chosen sender');
     check('choosing a sender previews whose shares land there', await evaluate(unsaved('Movies Alice')));
+
+    // Lending: shown because the sidecar lists "lend" in features.
+    check('lending controls are shown, off by default', await evaluate(`(() => {
+        const l = ${library('Movies Alice')};
+        return !l.querySelector('.jfs-lend').closest('.jfs-receive-row').hidden && !l.querySelector('.jfs-lend').checked
+            && l.querySelector('.jfs-to').closest('.selectContainer').hidden
+            && !document.querySelector('${page} #JellyfinShareLendingHelp').hidden;
+    })()`));
+    await evaluate(`${library('Movies Alice')}.querySelector('.jfs-lend').click()`);
+    await waitFor(`${summary('Movies Alice')}.includes('Can borrow (after saving): Bob.')`, 'the preview of lending');
+    check('lending to everyone hides the user list', await evaluate(`(() => {
+        const l = ${library('Movies Alice')};
+        return l.querySelector('.jfs-to').value === 'all' && !l.querySelector('.jfs-to').closest('.selectContainer').hidden
+            && [...l.querySelectorAll('.jfs-senders')][1].hidden;
+    })()`));
+    await evaluate(`(() => {
+        const to = ${library('Movies Alice')}.querySelector('.jfs-to');
+        to.value = 'some';
+        to.dispatchEvent(new Event('change'));
+    })()`);
+    await waitFor(`${summary('Movies Alice')}.includes('Can borrow (after saving): Nobody.')`, 'the preview of lending to nobody');
+    check('lending to chosen users lists them', await evaluate(`(() => {
+        const l = ${library('Movies Alice')};
+        return ![...l.querySelectorAll('.jfs-senders')][1].hidden
+            && [...l.querySelectorAll('.jfs-borrower')].map(b => b.value + ':' + b.checked).join('|') === '${C}:false|${A}:false|${B}:false';
+    })()`));
+    await evaluate(`[...${library('Movies Alice')}.querySelectorAll('.jfs-borrower')].find(b => b.value === '${B}').click()`);
+    await waitFor(`${summary('Movies Alice')}.includes('Can borrow (after saving): Bob.')`, 'the preview of a chosen borrower');
+    check('a library that does not lend shows no borrowers', /Can borrow( \(after saving\))?: Nobody\./.test(await evaluate(summary('Family Movies'))),
+        await evaluate(summary('Family Movies')));
     await evaluate(`document.querySelector('${page} #JellyfinShareLibrariesSave').click()`);
     await waitFor(`${statusText} === 'Library settings saved.'`, 'the save');
     state = fakeState();
     const b = B;
     check('the settings reach the sidecar', canonical(state.settings) === canonical({
-        ['1'.repeat(32)]: { mode: 'user', receive: true, userId: B },
-        ['2'.repeat(32)]: { mode: 'auto', receive: true, receiveFrom: [B, GONE] },
-        ['3'.repeat(32)]: { mode: 'user', receive: false, userId: B },
+        ['1'.repeat(32)]: { mode: 'user', receive: true, userId: B, lend: false },
+        ['2'.repeat(32)]: { mode: 'auto', receive: true, receiveFrom: [B, GONE], lend: true, lendTo: [B] },
+        ['3'.repeat(32)]: { mode: 'user', receive: false, userId: B, lend: false },
     }), JSON.stringify(state.settings));
     check('the page shows the result', (await evaluate(summary('Family Movies'))).includes('Can share now: Bob.')
         && (await evaluate(summary('Shows Bob'))).includes('Receives shares for: Nobody.')
-        && (await evaluate(summary('Movies Alice'))).includes('Receives shares for: Alice (from Bob).')
+        && (await evaluate(summary('Movies Alice'))).includes('Receives shares for: Alice (from Bob). Can borrow: Bob.')
         && !(await evaluate(unsaved('Family Movies'))));
 
     // Another administrator saves in the meantime.
@@ -183,8 +214,9 @@ try {
     await evaluate(`document.querySelector('${page} #JellyfinShareLibrariesSave').click()`);
     await waitFor(`${statusText} === 'Library settings saved.'`, 'the second save');
     state = fakeState();
-    check('saving again after the reload works', state.settings['2'.repeat(32)]?.mode === 'everyone'
-        && state.settings['1'.repeat(32)]?.userId === b, JSON.stringify(state.settings));
+    check('saving again after the reload works and keeps lending', state.settings['2'.repeat(32)]?.mode === 'everyone'
+        && state.settings['1'.repeat(32)]?.userId === b && state.settings['2'.repeat(32)]?.lend === true
+        && JSON.stringify(state.settings['2'.repeat(32)]?.lendTo) === JSON.stringify([B]), JSON.stringify(state.settings));
 
     // A sidecar before 2.1.0 has no previews.
     execFileSync('docker', ['exec', sidecar, 'python3', '-c',
@@ -194,6 +226,29 @@ try {
     check('without previews the page asks to save', (await evaluate(summary('Movies Alice'))).includes('Can share now: Admin, Alice.'));
     await evaluate(`document.querySelector('${page} #JellyfinShareLibrariesReload').click()`);
     await waitFor(`${library('Movies Alice')}?.querySelector('select[id$="-mode"]').value === 'everyone'`, 'the reload');
+    const shotLending = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+    writeFileSync(screenshot.replace(/\.png$/, '-lending.png'), Buffer.from(shotLending.result.data, 'base64'));
+
+    // A sidecar before 2.3.0: no "lend" in features, lend rejected, no borrowing routes.
+    execFileSync('docker', ['exec', sidecar, 'python3', '-c',
+        "import urllib.request; urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8000/test/lend-off', method='POST'))"]);
+    await evaluate(`document.querySelector('${page} #JellyfinShareLibrariesReload').click()`);
+    await waitFor(`${library('Movies Alice')}?.querySelector('.jfs-lend').closest('.jfs-receive-row').hidden`, 'the reload without lending');
+    check('without the lend feature the lending controls are hidden', await evaluate(`(() => {
+        const l = ${library('Movies Alice')};
+        return l.querySelector('.jfs-to').closest('.selectContainer').hidden && [...l.querySelectorAll('.jfs-senders')][1].hidden
+            && document.querySelector('${page} #JellyfinShareLendingHelp').hidden;
+    })()`));
+    check('without the lend feature no borrowers are shown', !(await evaluate(summary('Movies Alice'))).includes('borrow'),
+        await evaluate(summary('Movies Alice')));
+    await setMode('Family Movies', 'everyone');
+    await evaluate(`document.querySelector('${page} #JellyfinShareLibrariesSave').click()`);
+    await waitFor(`${statusText} !== 'Saving…' && ${statusText} !== 'Unsaved changes. This sidecar cannot preview them: save to see who can share.'`, 'the save without lending');
+    state = fakeState();
+    check('without the lend feature saving sends no lend', (await evaluate(statusText)) === 'Library settings saved.'
+        && !JSON.parse(state.puts.at(-1).body).libraries['1'.repeat(32)].hasOwnProperty('lend'), await evaluate(statusText));
+    check('an older sidecar answers the borrowing routes with not_found', await evaluate(`ApiClient.fetch({ url: ApiClient.getUrl('JellyfinShare/Catalog'), type: 'GET', dataType: 'json' })
+        .then(() => 'ok', async r => r.status + ' ' + (await r.json()).code)`) === '404 not_found');
 
     const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
     writeFileSync(screenshot, Buffer.from(shot.result.data, 'base64'));

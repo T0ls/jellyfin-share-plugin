@@ -2,8 +2,8 @@
 
 setup: completes the startup wizard, creates alice and bob with one personal movie library each, an API key
 for the sidecar, and the plugin configuration. Prints the API key.
-test: checks the plugin's endpoints, library ownership settings, the Web client injection, and refresh notifications on user and library
-changes. Exits with status 1 if any check fails.
+test: checks the plugin's endpoints, library ownership settings, borrowing, the Web client injection, and refresh
+notifications on user and library changes. Leaves alice's library lending to everyone, for the browser test. Exits with status 1 if any check fails.
 """
 import argparse
 import json
@@ -139,7 +139,8 @@ def test(args):
 
     headers, body = api("owner reads the share state", 200, "GET", f"/JellyfinShare/Items/{movie}", alice)
     check("share state is not cached", headers.get("Cache-Control") == "no-store")
-    check("bob is a recipient, not shared", body and body["recipients"] == [{"id": bob_id, "name": "bob", "shared": False}])
+    check("bob is a recipient, not shared", body and [{k: r.get(k) for k in ("id", "name", "shared")} for r in body["recipients"]]
+          == [{"id": bob_id, "name": "bob", "shared": False}], json.dumps(body))
     _, body = api("owner shares with bob (dashed recipient ID)", 200, "PUT", f"/JellyfinShare/Items/{movie}/Shares/{bob_dashed}", alice)
     check("share creates the link", os.path.isdir(link))
     check("response shows the share", body and body["recipients"][0]["shared"] is True)
@@ -185,7 +186,8 @@ def test(args):
         _, _, raw = request(base, "GET", "/JellyfinShare/Libraries", token=admin)
         after = json.loads(raw)
         check("a preview saves nothing", after["revision"] == libraries["revision"] and all(
-            l["setting"] == {"mode": "auto", "receive": True} for l in after["libraries"]), json.dumps(after)[:200])
+            l["setting"].get("mode") == "auto" and l["setting"].get("receive") is True and not l["setting"].get("lend")
+            for l in after["libraries"]), json.dumps(after)[:200])
         api("other users cannot preview library settings", 403, "POST", "/JellyfinShare/Libraries/Preview", alice)
         code, body = put_libraries({bob_library: {"mode": "auto", "receive": False}})
         check("administrator saves library settings", code == 200, f"{code} {body}")
@@ -207,6 +209,7 @@ def test(args):
         code, _, raw = request(base, "PUT", "/JellyfinShare/Libraries", token=admin, raw=json.dumps(
             {"revision": libraries["revision"] - 1, "libraries": {}}).encode())
         check("a stale revision is refused", code == 409 and json.loads(raw).get("code") == "conflict", f"{code}")
+        borrowing(base, s, by_name["alice movies"]["id"], put_libraries, link, api)
 
     print("== Web client", flush=True)
     for path in ("/web/", "/web/index.html"):
@@ -273,6 +276,69 @@ def test(args):
     step("user deleted", lambda: call(base, "DELETE", f"/Users/{carol['id']}", token=admin), ["bob"])
 
     sys.exit(1 if failures else 0)
+
+
+def bob_copy(base, s, present=True):
+    """Waits until bob's library lists a movie (present) or none, and returns its ID or None."""
+    bob_id = s["users"]["bob"]
+    for _ in range(90):
+        items = call(base, "GET", f"/Items?userId={bob_id}&recursive=true&includeItemTypes=Movie", token=s["bob"])["Items"]
+        if bool(items) == present:
+            return items[0]["Id"] if items else None
+        time.sleep(1)
+    return items[0]["Id"] if items else None
+
+
+def borrowing(base, s, alice_library, put_libraries, link, api):
+    """Borrow, return and revoke through the plugin, against the real sidecar (2.3.0)."""
+    print("== Borrowing", flush=True)
+    alice, bob, movie, bob_id = s["alice"], s["bob"], s["movie"], s["users"]["bob"]
+    _, body = api("a user with nothing lent reads the catalog", 200, "GET", "/JellyfinShare/Catalog", bob)
+    check("the catalog is empty while nothing is lent", body == {"libraries": []}, json.dumps(body))
+    code, body = put_libraries({alice_library: {"mode": "auto", "lend": True, "lendTo": [bob_id]}})
+    alice_entry = next((l for l in body.get("libraries", []) if l["id"] == alice_library), {})
+    check("administrator lends alice's library to bob", code == 200 and "lend" in body.get("features", [])
+          and [u["name"] for u in alice_entry.get("lendsTo", [])] == ["bob"], f"{code} {alice_entry.get('lendsTo')}")
+    _, body = api("bob reads the catalog", 200, "GET", "/JellyfinShare/Catalog", bob)
+    check("the catalog lists alice's library", body and [l["id"] for l in body["libraries"]] == [alice_library], json.dumps(body))
+    _, body = api("bob reads a catalog page", 200, "GET", f"/JellyfinShare/Catalog/{alice_library}?startIndex=0&limit=10", bob)
+    check("the page lists alice's movie, not received", body and [(i["id"], i["received"]) for i in body["items"]] == [(movie, False)],
+          json.dumps(body))
+    _, body = api("bob searches the catalog", 200, "GET", f"/JellyfinShare/Catalog/{alice_library}?search=nothing-matches", bob)
+    check("a search without matches lists nothing", body and body["items"] == [], json.dumps(body))
+    api("alice cannot borrow from her own library", 403, "GET", f"/JellyfinShare/Catalog/{alice_library}", alice)
+    api("a malformed limit is refused by the sidecar", 400, "GET", f"/JellyfinShare/Catalog/{alice_library}?limit=0", bob)
+
+    _, body = api("bob borrows the movie", 200, "PUT", f"/JellyfinShare/Borrows/{movie}", bob)
+    check("borrowing creates the link", os.path.isdir(link) and body and body["borrowed"] is True, json.dumps(body))
+    api("borrowing again is idempotent", 200, "PUT", f"/JellyfinShare/Borrows/{movie}", bob)
+    _, body = api("alice reads the share state", 200, "GET", f"/JellyfinShare/Items/{movie}", alice)
+    check("alice sees bob as a borrower", body and [(r["name"], r["shared"], r.get("borrowed")) for r in body["recipients"]]
+          == [("bob", True, True)], json.dumps(body))
+    copy = bob_copy(base, s)
+    check("the borrowed copy appears in bob's library", copy is not None and copy != movie, f"{copy}")
+    if copy:
+        _, body = api("bob reads his copy's origin", 200, "GET", f"/JellyfinShare/Received/{copy}", bob)
+        check("the copy is reported as borrowed", body and body["borrowed"] is True and body["from"] is None
+              and body["library"]["id"] == alice_library, json.dumps(body))
+        _, body = api("bob returns it from his copy", 200, "DELETE", f"/JellyfinShare/Received/{copy}", bob)
+        check("returning removes the link", not os.path.lexists(link), json.dumps(body))
+        check("the copy leaves bob's library", bob_copy(base, s, present=False) is None)
+    _, body = api("alice's original is not something she received", 404, "GET", f"/JellyfinShare/Received/{movie}", alice)
+    check("not_received carries its code", body and body.get("code") == "not_received", json.dumps(body))
+
+    api("bob borrows again", 200, "PUT", f"/JellyfinShare/Borrows/{movie}", bob)
+    _, body = api("bob returns by the lent item", 200, "DELETE", f"/JellyfinShare/Borrows/{movie}", bob)
+    check("returning by the lent item removes the link", not os.path.lexists(link) and body and body["received"] is False, json.dumps(body))
+    api("bob borrows once more", 200, "PUT", f"/JellyfinShare/Borrows/{movie}", bob)
+    api("alice revokes the borrow with unshare", 200, "DELETE", f"/JellyfinShare/Items/{movie}/Shares/{bob_id}", alice)
+    check("revoking removes the link", not os.path.lexists(link))
+
+    put_libraries({alice_library: {"mode": "auto", "lend": True, "lendTo": []}})
+    _, body = api("bob cannot borrow from a library lent to nobody", 403, "PUT", f"/JellyfinShare/Borrows/{movie}", bob)
+    check("not_lendable carries its code", body and body.get("code") == "not_lendable", json.dumps(body))
+    code, _ = put_libraries({alice_library: {"mode": "auto", "lend": True}})
+    check("alice's library lends to everyone, for the browser test", code == 200, f"{code}")
 
 
 def main():

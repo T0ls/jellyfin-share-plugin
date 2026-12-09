@@ -56,6 +56,87 @@ public class ControllerTests
     }
 
     [Fact]
+    public async Task ForwardsBorrowingRoutesAsTheSignedInUser()
+    {
+        var library = Guid.Parse("11111111-1111-1111-1111-111111111111");
+        await Controller().GetCatalog(CancellationToken.None);
+        await Controller().GetCatalogLibrary(library, null, null, null, CancellationToken.None);
+        await Controller().Borrow(Item, CancellationToken.None);
+        await Controller().ReturnBorrow(Item, CancellationToken.None);
+        await Controller().GetReceived(Item, CancellationToken.None);
+        await Controller().ReturnReceived(Item, CancellationToken.None);
+
+        const string Base = "http://sidecar:8000/plugin/v1/";
+        Assert.Collection(
+            _sidecar.Requests,
+            r => Assert.Equal((HttpMethod.Get, Base + "catalog"), (r.Method, r.Uri.ToString())),
+            r => Assert.Equal((HttpMethod.Get, Base + "catalog/11111111111111111111111111111111"), (r.Method, r.Uri.ToString())),
+            r => Assert.Equal((HttpMethod.Put, Base + "borrows/d263f472789334cd98fa252dd51d6bd8"), (r.Method, r.Uri.ToString())),
+            r => Assert.Equal((HttpMethod.Delete, Base + "borrows/d263f472789334cd98fa252dd51d6bd8"), (r.Method, r.Uri.ToString())),
+            r => Assert.Equal((HttpMethod.Get, Base + "received/d263f472789334cd98fa252dd51d6bd8"), (r.Method, r.Uri.ToString())),
+            r => Assert.Equal((HttpMethod.Delete, Base + "received/d263f472789334cd98fa252dd51d6bd8"), (r.Method, r.Uri.ToString())));
+        Assert.All(_sidecar.Requests, r => Assert.Equal("b96b149793e4425e80278cf422dc3e26", r.UserId));
+    }
+
+    [Fact]
+    public async Task ForwardsCatalogPagingAndEncodedSearch()
+    {
+        var library = Guid.Parse("11111111-1111-1111-1111-111111111111");
+
+        await Controller().GetCatalogLibrary(library, "Amélie & co/?#", "50", "25", CancellationToken.None);
+
+        Assert.Equal(
+            "http://sidecar:8000/plugin/v1/catalog/11111111111111111111111111111111?search=Am%C3%A9lie%20%26%20co%2F%3F%23&startIndex=50&limit=25",
+            _sidecar.Requests.Single().Uri.AbsoluteUri);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound, "{\"code\":\"not_found\",\"message\":\"Not found\"}")]
+    [InlineData(HttpStatusCode.NotFound, "{\"code\":\"not_received\",\"message\":\"Not a received item\"}")]
+    [InlineData(HttpStatusCode.Forbidden, "{\"code\":\"not_lendable\",\"message\":\"Not lent to you\"}")]
+    public async Task PassesBorrowingErrorsThrough(HttpStatusCode status, string body)
+    {
+        // not_found from a sidecar before 2.3.0 makes the client hide borrowing.
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(status, body));
+
+        var result = Assert.IsType<ContentResult>(await Controller().GetReceived(Item, CancellationToken.None));
+
+        Assert.Equal(((int)status, body), (result.StatusCode, result.Content));
+    }
+
+    [Fact]
+    public async Task BorrowingRoutesTurnSidecar401Into503()
+    {
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(HttpStatusCode.Unauthorized, "{\"code\":\"unauthorized\"}"));
+
+        AssertError(await Controller().GetCatalog(CancellationToken.None), 503, ErrorCodes.NotConfigured);
+        AssertError(await Controller().Borrow(Item, CancellationToken.None), 503, ErrorCodes.NotConfigured);
+    }
+
+    [Fact]
+    public async Task BorrowingRoutesRequireAUser()
+    {
+        AssertError(await Controller(signedIn: false).GetCatalog(CancellationToken.None), 403, ErrorCodes.UserRequired);
+        AssertError(await Controller(signedIn: false).ReturnReceived(Item, CancellationToken.None), 403, ErrorCodes.UserRequired);
+        Assert.Empty(_sidecar.Requests);
+    }
+
+    [Theory]
+    [InlineData(nameof(JellyfinShareController.GetCatalog))]
+    [InlineData(nameof(JellyfinShareController.GetCatalogLibrary))]
+    [InlineData(nameof(JellyfinShareController.Borrow))]
+    [InlineData(nameof(JellyfinShareController.ReturnBorrow))]
+    [InlineData(nameof(JellyfinShareController.GetReceived))]
+    [InlineData(nameof(JellyfinShareController.ReturnReceived))]
+    public void BorrowingRoutesAreForAnyUser(string action)
+    {
+        var attribute = typeof(JellyfinShareController).GetMethod(action)!
+            .GetCustomAttributes(typeof(AuthorizeAttribute), false).Cast<AuthorizeAttribute>().Single();
+
+        Assert.Null(attribute.Policy);
+    }
+
+    [Fact]
     public async Task PassesSidecarErrorsThrough()
     {
         const string Body = "{\"code\":\"not_owner\",\"message\":\"The item is outside your personal libraries\"}";

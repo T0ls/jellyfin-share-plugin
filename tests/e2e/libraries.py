@@ -2,7 +2,7 @@
 Run through run-libraries.sh.
 
 setup: completes the startup wizard, creates the user carol, and configures the plugin.
-test: checks /JellyfinShare/Libraries through Jellyfin. Leaves "Shows Bob" owned by a user without access,
+test: checks /JellyfinShare/Libraries through Jellyfin, with lending, and the forwarding of the borrowing routes. Leaves "Shows Bob" owned by a user without access,
 for the browser test. Exits with status 1 if any check fails.
 state: prints the fake sidecar's state (read inside its container).
 """
@@ -84,7 +84,7 @@ def test(args):
     body = parsed(data) or {}
     shows = next((l for l in body.get("libraries", []) if l["id"] == SHOWS_BOB), {})
     check("valid settings are saved", code == 200 and body.get("revision") == 2
-          and shows.get("setting") == {"mode": "user", "userId": ALICE, "receive": True}, f"{code} {shows.get('setting')}")
+          and shows.get("setting") == {"mode": "user", "userId": ALICE, "receive": True, "lend": False}, f"{code} {shows.get('setting')}")
     check("a setting that cannot apply is reported", [p["code"] for p in shows.get("problems", [])] == ["owner_without_access"])
     last = fake_state(args.sidecar_container)["puts"][-1]
     check("the body reaches the sidecar unchanged, without a user", last["body"] == raw and last["userId"] is None
@@ -101,6 +101,42 @@ def test(args):
     check("chosen senders are saved and reported", code == 200 and movies.get("setting", {}).get("receiveFrom") == [GONE]
           and movies.get("receivesFor") == [] and [u["name"] for u in body.get("users", [])] == ["Admin", "Alice", "Bob"],
           f"{code} {movies.get('setting')} {movies.get('receivesFor')}")
+
+    code, _, data = put(admin, {"revision": 2, "libraries": {MOVIES_ALICE: {"mode": "auto", "lend": False, "lendTo": [BOB]}}})
+    check("lendTo without lending: 400 invalid_request from the sidecar",
+          code == 400 and (parsed(data) or {}).get("code") == "invalid_request", f"{code}")
+    code, _, data = request(base, "POST", "/JellyfinShare/Libraries/Preview", token=admin,
+                            raw=json.dumps({"libraries": {MOVIES_ALICE: {"mode": "auto", "lend": True, "lendTo": [BOB]}}}).encode())
+    body = parsed(data) or {}
+    movies = next((l for l in body.get("libraries", []) if l["id"] == MOVIES_ALICE), {})
+    check("a lending preview lists the borrowers", code == 200 and body.get("features") == ["lend"]
+          and [u["name"] for u in movies.get("lendsTo", [])] == ["Bob"], f"{code} {movies.get('lendsTo')}")
+
+    print("== Borrowing routes", flush=True)
+    carol_id = call(base, "GET", "/Users/Me", token=carol)["Id"].replace("-", "").lower()
+    item = "0123456789ABCDEF0123456789ABCDEF"
+    dashed_library = "22222222-2222-2222-2222-222222222222"
+    routes = [
+        ("catalog", "GET", "/JellyfinShare/Catalog", 200, "/plugin/v1/catalog"),
+        ("a catalog page, with only the documented parameters", "GET",
+         f"/JellyfinShare/Catalog/{dashed_library}?search=Am%C3%A9lie%20%26%20co&startIndex=50&limit=25&userId=x&fields=y", 200,
+         f"/plugin/v1/catalog/{MOVIES_ALICE}?search=Am%C3%A9lie%20%26%20co&startIndex=50&limit=25"),
+        ("a library not lent: 403 not_lendable", "GET", f"/JellyfinShare/Catalog/{FAMILY}", 403, f"/plugin/v1/catalog/{FAMILY}"),
+        ("borrow", "PUT", f"/JellyfinShare/Borrows/{item}", 200, f"/plugin/v1/borrows/{item.lower()}"),
+        ("return by the lent item", "DELETE", f"/JellyfinShare/Borrows/{item}", 200, f"/plugin/v1/borrows/{item.lower()}"),
+        ("an item not received: 404 not_received", "GET", f"/JellyfinShare/Received/{item}", 404, f"/plugin/v1/received/{item.lower()}"),
+        ("return by the received copy", "DELETE", f"/JellyfinShare/Received/{item}", 200, f"/plugin/v1/received/{item.lower()}"),
+    ]
+    for name, method, path, want, forwarded in routes:
+        before = len(fake_state(args.sidecar_container)["borrowing"])
+        code, headers, data = request(base, method, path, token=carol)
+        seen = fake_state(args.sidecar_container)["borrowing"][before:]
+        check(f"any user: {name}", code == want and seen == [{"method": method, "path": forwarded, "userId": carol_id}]
+              and headers.get("Cache-Control") == "no-store", f"{code} {seen}")
+    code, _, data = request(base, "GET", "/JellyfinShare/Received/" + item, token=carol)
+    check("404s carry a code", (parsed(data) or {}).get("code") == "not_received", f"{code} {data[:100]!r}")
+    code, _, _ = request(base, "GET", "/JellyfinShare/Catalog")
+    check("borrowing needs a session", code == 401, f"{code}")
 
     sys.exit(1 if e2e.failures else 0)
 

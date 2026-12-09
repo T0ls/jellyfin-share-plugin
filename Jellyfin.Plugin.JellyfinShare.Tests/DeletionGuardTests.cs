@@ -34,6 +34,13 @@ public sealed class SymlinkShareTree : IDisposable
         // A symlink the sidecar did not make: no marker in its folder.
         Directory.CreateDirectory(Path.Combine(Root, "carol/shows"));
         Directory.CreateSymbolicLink(Path.Combine(Root, "carol/shows/Show"), Path.Combine(Root, "alice/shows/Show"));
+        // A borrow (sidecar 2.3.0): bob pulled alice's movie. The sidecar records it as a share, so on disk it is
+        // the same symlink next to the marker.
+        Directory.CreateDirectory(Path.Combine(Root, "alice/movies/Film (2004)"));
+        File.WriteAllText(Path.Combine(Root, "alice/movies/Film (2004)/Film (2004).mkv"), "x");
+        Directory.CreateDirectory(Path.Combine(Root, "bob/movies"));
+        File.WriteAllText(Path.Combine(Root, "bob/movies", SharedItemDeletionGuard.ShareMarker), "x");
+        Directory.CreateSymbolicLink(Path.Combine(Root, "bob/movies/Film (2004)"), Path.Combine(Root, "alice/movies/Film (2004)"));
     }
 
     public string Root { get; }
@@ -63,6 +70,9 @@ public class DeletionGuardTests : IDisposable
     [InlineData("bob/shows/Other/Season 1/Other S01E01.mkv", false)] // a hardlink share
     [InlineData("carol/shows/Show/Season 1/Show S01E01.mkv", false)] // a symlink without the marker
     [InlineData("bob/shows/Missing/file.mkv", false)]
+    [InlineData("bob/movies/Film (2004)", true)] // a borrowed movie folder
+    [InlineData("bob/movies/Film (2004)/Film (2004).mkv", true)]
+    [InlineData("alice/movies/Film (2004)/Film (2004).mkv", false)] // the lender's original
     public void RecognizesSymlinkShares(string relative, bool expected)
     {
         Assert.Equal(expected, SharedItemDeletionGuard.IsInSymlinkShare(_tree.P(relative)));
@@ -93,6 +103,15 @@ public class DeletionGuardTests : IDisposable
         var result = Assert.IsType<ObjectResult>(context.Result);
         Assert.Equal(403, result.StatusCode);
         Assert.Equal(ErrorCodes.SharedItemProtected, Assert.IsType<ShareError>(result.Value).Code);
+    }
+
+    [Fact]
+    public async Task RefusesDeletingABorrowedItem()
+    {
+        var (context, called) = await Run("Library", "DeleteItem", new() { ["itemId"] = Item("bob/movies/Film (2004)/Film (2004).mkv") });
+
+        Assert.False(called);
+        Assert.Equal(403, Assert.IsType<ObjectResult>(context.Result).StatusCode);
     }
 
     [Fact]

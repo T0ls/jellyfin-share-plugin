@@ -29,7 +29,7 @@ Since jellyfin-share 2.0.0 the plugin is the only way to use it: the sidecar's s
 ## Requirements
 
 - Jellyfin 12.4 or later
-- A running jellyfin-share sidecar reachable from the Jellyfin server, version 2.0.0 or later. With 1.x sidecars sharing works, but the library ownership settings are unavailable. Previews of unsaved library settings need 2.1.0, and choosing whom a library receives shares from needs 2.2.0
+- A running jellyfin-share sidecar reachable from the Jellyfin server, version 2.0.0 or later. With 1.x sidecars sharing works, but the library ownership settings are unavailable. Previews of unsaved library settings need 2.1.0, choosing whom a library receives shares from needs 2.2.0, and borrowing needs 2.3.0
 
 ## Build
 
@@ -49,11 +49,11 @@ Unit tests cover the sidecar client, the endpoints' error handling, the Web clie
 docker run --rm -v "$PWD":/src:z -w /src mcr.microsoft.com/dotnet/sdk:10.0 dotnet test -c Release
 ```
 
-`tests/e2e/run.sh` runs the plugin against a real Jellyfin and sidecar in throwaway containers, without a reverse proxy: sharing through the API, the injected Web client, refresh notifications on user and library changes, and, when Chrome or Chromium and Node.js are installed, the sharing dialog in headless Chrome. It needs Docker, Python 3, and a jellyfin-share checkout (`SIDECAR_DIR`, by default `../jellyfin-share`). It uses host port 18096 (`PORT`) and removes its containers at exit.
+`tests/e2e/run.sh` runs the plugin against a real Jellyfin and sidecar in throwaway containers, without a reverse proxy: sharing and borrowing through the API, the injected Web client, refresh notifications on user and library changes, and, when Chrome or Chromium and Node.js are installed, the sharing and borrowing dialogs in headless Chrome (share and unshare, borrow from the catalog, return from the borrowed copy, and revoke a borrow). It needs Docker, Python 3, and a jellyfin-share checkout (`SIDECAR_DIR`, by default `../jellyfin-share`). It uses host port 18096 (`PORT`) and removes its containers at exit.
 
-`tests/e2e/run-deletion.sh` runs Jellyfin with writable media and the sidecar from the jellyfin-share checkout, once with symlinks and once with hardlinks: deleting a symlink share in Jellyfin must be refused and leave the owner's files intact, while deleting a hardlink share only removes the recipient's copy.
+`tests/e2e/run-deletion.sh` runs Jellyfin with writable media and the sidecar from the jellyfin-share checkout, once with symlinks and once with hardlinks: deleting a symlink share or borrow in Jellyfin must be refused and leave the owner's files intact, while deleting a hardlink share only removes the recipient's copy.
 
-`tests/e2e/run-libraries.sh` tests the library ownership settings page in headless Chrome against `tests/e2e/fake_sidecar.py`, a stand-in that implements the plugin API's library routes on fixed users and libraries, including previews of unsaved settings and saves that conflict with another administrator's. It needs Docker and Python 3, and Chrome or Chromium and Node.js for the page.
+`tests/e2e/run-libraries.sh` tests the library ownership settings page in headless Chrome against `tests/e2e/fake_sidecar.py`, a stand-in that implements the plugin API's library routes on fixed users and libraries, including previews of unsaved settings, lending, saves that conflict with another administrator's, and sidecars without lending. It also checks that the borrowing endpoints forward to the sidecar as the signed-in user. It needs Docker and Python 3, and Chrome or Chromium and Node.js for the page.
 
 ## Install
 
@@ -65,9 +65,9 @@ Updates appear in the catalog like those of other plugins. Third-party plugins r
 
 ### Install manually
 
-1. Create `plugins/JellyfinShare_0.6.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
+1. Create `plugins/JellyfinShare_0.7.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
 2. Copy `Jellyfin.Plugin.JellyfinShare.dll` into it, readable by the Jellyfin user.
-3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.6.0.0`.
+3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.7.0.0`.
 4. Configure the plugin as in step 3 above.
 
 ## Library ownership
@@ -81,6 +81,7 @@ In **Dashboard → Plugins → Jellyfin Share → Library ownership**, an admini
   - **Nobody**.
 - **Receives shares**: whether shares can go into the library.
 - **Receives shares from**: with receiving on, **Everyone** (the default) or only the users you tick. A removed or disabled user stays ticked until you untick them, and is ignored meanwhile. Ticking nobody receives from nobody.
+- **Lends to borrowers** (jellyfin-share 2.3.0 or later; hidden with older sidecars): off by default. With it on, **Lends to** offers **Everyone** or only the users you tick, as for receiving.
 
 A share goes into a library of the same kind that the recipient can open and that receives shares from the user who shares, the one the fewest users can open. Shares from different users can therefore land in different libraries of the same recipient. Everyone who can open that library sees the shared item. The page shows, for each library, whose shares land in it, and from whom when that is not everyone, for example *Bob (from Alice)*.
 
@@ -89,6 +90,16 @@ Users who can already open an item's library are not offered as recipients, and 
 The page also shows who can share from each library now, whose shares land in it, and any problem that keeps a setting from applying, for example a chosen owner who lost access. While you change settings, these lines show the result after saving, in italics, before anything is saved (jellyfin-share 2.1.0 or later; with older sidecars, save to see the effect). Such a library has no owners until the problem is fixed: it never falls back to a broader setting. Shares already made stay in place when ownership changes.
 
 The sidecar stores the settings, by Jellyfin ID, so renaming users or libraries changes nothing; the plugin keeps no copy. Changes apply at once. If another administrator saved in the meantime, the page says so and reloads the settings, to be checked and saved again.
+
+## Borrowing
+
+A library that lends lets users who cannot open it browse its movies or series and **borrow** items into a library of their own that receives shares, without asking an owner. A borrow is the same link as a share, so it is listed in the owners' share dialog with a *Borrowed* badge, and an owner can remove it there. The borrower can return it from the catalog or from the item page, and can also return items shared with them.
+
+Only enabled users who cannot already open the library, do not have access to all libraries, and can open a receiving library of the same kind can borrow. The settings page lists them for each library under *Can borrow*.
+
+Borrowers see every title in a lending library, including items nobody shared with them. Turn lending on only for libraries whose contents you are happy to show to those users.
+
+In Jellyfin Web, a **Borrow** button appears on the home page and the movie and show views when a library is lent to the user. Posters in the catalog load from Jellyfin's image endpoint, which serves images without authentication (verified on 12.4).
 
 ## Deletion protection
 
@@ -126,32 +137,38 @@ The plugin authenticates the Jellyfin user and passes the verified user ID to th
 
 ## Endpoints
 
-Item endpoints require a signed-in Jellyfin user (API keys are rejected with `user_required`). Library and status endpoints require a Jellyfin administrator. IDs are Jellyfin GUIDs.
+Item and borrowing endpoints require a signed-in Jellyfin user (API keys are rejected with `user_required`). Library and status endpoints require a Jellyfin administrator. IDs are Jellyfin GUIDs.
 
 | Route | Purpose |
 |---|---|
 | `GET /JellyfinShare/Items/{itemId}` | Share state of an item the user owns |
 | `PUT /JellyfinShare/Items/{itemId}/Shares/{recipientId}` | Share the item with a user |
 | `DELETE /JellyfinShare/Items/{itemId}/Shares/{recipientId}` | Remove the share |
+| `GET /JellyfinShare/Catalog` | Libraries lent to the user |
+| `GET /JellyfinShare/Catalog/{libraryId}` | One page of a lent library's movies or series. Query: `search`, `startIndex`, `limit` (others are not forwarded) |
+| `PUT /JellyfinShare/Borrows/{itemId}` | Borrow an item from a lent library |
+| `DELETE /JellyfinShare/Borrows/{itemId}` | Return it, identified by the item in the lending library |
+| `GET /JellyfinShare/Received/{itemId}` | Whether an item in the user's libraries was borrowed or shared with them (`404 not_received` otherwise) |
+| `DELETE /JellyfinShare/Received/{itemId}` | Return it, identified by the user's copy |
 | `GET /JellyfinShare/Libraries` | Library ownership settings, with owners, receivers and problems. Administrators only |
 | `PUT /JellyfinShare/Libraries` | Replace the library ownership settings. JSON body, as the plugin API describes. Administrators only |
 | `POST /JellyfinShare/Libraries/Preview` | The libraries as the given settings would leave them, without saving. Same body as `PUT`, without a revision check. Administrators only |
 | `GET /JellyfinShare/Status` | Connection check, administrators only |
 | `GET /JellyfinShare/client.js` | The Web client, forwarded from the sidecar. Public |
 
-Item and library endpoints forward to the sidecar's [plugin API](https://github.com/T0ls/jellyfin-share/blob/master/docs/plugin-api.md) and return its responses and error codes unchanged. Errors raised by the plugin itself use the same `{"code", "message"}` body:
+Item, borrowing and library endpoints forward to the sidecar's [plugin API](https://github.com/T0ls/jellyfin-share/blob/master/docs/plugin-api.md) and return its responses and error codes unchanged. Errors raised by the plugin itself use the same `{"code", "message"}` body:
 
 | HTTP | `code` | Meaning |
 |---|---|---|
 | 403 | `user_required` | The request was not made as a Jellyfin user |
 | 503 | `plugin_not_configured` | The sidecar URL or token is missing or invalid, or the sidecar rejected the token |
 | 502 | `sidecar_unavailable` | The sidecar cannot be reached or did not answer with JSON |
-| 504 | `sidecar_timeout` | The sidecar did not answer in time (15 seconds for reads, 120 for changes). A change may still complete |
+| 504 | `sidecar_timeout` | The sidecar did not answer in time (15 seconds for reads, 120 for changes, including borrowing and returning). A change may still complete |
 | 400, 413 | `invalid_request` | `PUT /JellyfinShare/Libraries` and `POST /JellyfinShare/Libraries/Preview` only: the body is not UTF-8 or exceeds 1 MB. Other malformed bodies get the sidecar's `400 invalid_request` |
 
 Jellyfin's own endpoints that delete media files answer `403 shared_item_protected` for items shared through a symlink (see [Deletion protection](#deletion-protection)).
 
-A sidecar older than 2.0.0 answers the library endpoints with `404 not_found`; the settings page then asks to update it. A sidecar older than 2.1.0 answers previews with `404 not_found`; the page then asks to save to see the effect.
+A sidecar older than 2.0.0 answers the library endpoints with `404 not_found`; the settings page then asks to update it. A sidecar older than 2.1.0 answers previews with `404 not_found`; the page then asks to save to see the effect. A sidecar older than 2.3.0 answers the borrowing endpoints with `404 not_found`, which the Web client takes as "no borrowing".
 
 The details of plugin-side failures are in the Jellyfin log, prefixed with `Jellyfin Share:`.
 
