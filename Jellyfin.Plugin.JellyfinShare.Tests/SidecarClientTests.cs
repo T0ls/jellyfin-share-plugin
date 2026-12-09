@@ -18,10 +18,10 @@ public class SidecarClientTests
     }
 
     [Theory]
-    [InlineData("http://sidecar:8000", "http://sidecar:8000/plugin/v1/status")]
-    [InlineData("http://sidecar:8000/", "http://sidecar:8000/plugin/v1/status")]
-    [InlineData("http://host/share", "http://host/share/plugin/v1/status")]
-    [InlineData("https://host/share/", "https://host/share/plugin/v1/status")]
+    [InlineData("http://sidecar:8000", "http://sidecar:8000/plugin/v2/status")]
+    [InlineData("http://sidecar:8000/", "http://sidecar:8000/plugin/v2/status")]
+    [InlineData("http://host/share", "http://host/share/plugin/v2/status")]
+    [InlineData("https://host/share/", "https://host/share/plugin/v2/status")]
     public async Task KeepsTheBasePath(string sidecarUrl, string expected)
     {
         TestPlugin.Configure(c => c.SidecarUrl = sidecarUrl);

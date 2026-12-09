@@ -4,6 +4,7 @@
 #
 #   tests/e2e/run.sh
 #
+# With KEEP=1, $WORK/screenshots keeps the dialogs in both themes.
 # Environment: SIDECAR_DIR (default ../jellyfin-share next to this repo), JELLYFIN_IMAGE (default
 # jellyfin/jellyfin:12.4), PORT (default 18096), NO_BROWSER=1 to skip the headless Chrome test.
 set -euo pipefail
@@ -68,7 +69,7 @@ if [ -z "${NO_BROWSER:-}" ] && [ -n "$CHROME" ] && command -v node >/dev/null; t
     CHROME_PID=$!
     for _ in $(seq 40); do curl -sf -o /dev/null http://127.0.0.1:9333/json/version && break; sleep 0.25; done
     MOVIE=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["movie"])' "$WORK/state.json")
-    timeout 180 node "$HERE/browser.mjs" 9333 "http://localhost:$PORT" "$MOVIE" "$WORK/media" || status=1
+    timeout 240 node "$HERE/browser.mjs" 9333 "http://localhost:$PORT" "$MOVIE" "$WORK/media" "$WORK/screenshots" || status=1
 else
     echo "== Browser test skipped (needs Chrome or Chromium and Node.js)"
 fi

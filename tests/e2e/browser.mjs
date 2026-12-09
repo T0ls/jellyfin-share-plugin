@@ -2,10 +2,11 @@
 // then shares and unshares it with bob through the injected client. Then bob borrows the movie from the
 // catalog, returns it from his copy's page and borrows it again, and alice revokes the borrow from her share
 // dialog. Expects alice's library to lend to bob (e2e.py leaves it so). Run through run.sh.
-// Usage: node browser.mjs <debugging port> <Jellyfin URL> <movie ID> <media directory>
-import { existsSync } from 'node:fs';
+// Usage: node browser.mjs <debugging port> <Jellyfin URL> <movie ID> <media directory> [screenshot directory]
+// With a screenshot directory, it saves the Borrow and Manage sharing dialogs in the dark and light themes.
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 
-const [port, base, movieId, mediaDir] = process.argv.slice(2);
+const [port, base, movieId, mediaDir, shotDir] = process.argv.slice(2);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let failures = 0;
 const check = (name, ok, detail = '') => {
@@ -85,6 +86,81 @@ const row = name => `[...document.querySelectorAll('dialog.jfs-dialog .jfs-row')
     return text === ${JSON.stringify(name.toLowerCase())} || text.startsWith(${JSON.stringify(name.toLowerCase() + ' ')});
 })`;
 const link = `${mediaDir}/bob/movies/Film (2020)`;
+// Switches Jellyfin Web's theme the way its display settings do on this device (localStorage
+// "<userId>-appTheme"), reloads, and waits for that theme's stylesheet.
+const setTheme = async name => {
+    const current = await evaluate(`localStorage.getItem(ApiClient.getCurrentUserId() + '-appTheme') || 'dark'`);
+    if (current === name) return;
+    await evaluate(`localStorage.setItem(ApiClient.getCurrentUserId() + '-appTheme', '${name}')`);
+    await send('Page.reload');
+    await waitFor(`!!window.ApiClient?.accessToken() && !!document.querySelector('link[href*="themes/${name}/"]')`, `the ${name} theme`);
+};
+// The search field: one icon, drawn by the icon font (not as the word "search"), left of the typed text.
+const searchIconCheck = `(() => {
+    const box = document.querySelector('dialog.jfs-dialog .jfs-search-box');
+    const icons = box ? box.querySelectorAll('.jfs-search-icon') : [];
+    if (!box || icons.length !== 1) return 'icons: ' + icons.length;
+    const icon = icons[0];
+    const input = box.querySelector('input.jfs-search');
+    const style = getComputedStyle(icon);
+    const glyph = getComputedStyle(icon, '::before').content;
+    const iconBox = icon.getBoundingClientRect();
+    const inputBox = input.getBoundingClientRect();
+    const textStart = inputBox.left + parseFloat(getComputedStyle(input).paddingLeft);
+    if (icon.textContent.trim()) return 'text in the icon: ' + icon.textContent;
+    if (!/material icons/i.test(style.fontFamily)) return 'font: ' + style.fontFamily;
+    if (!glyph || glyph === 'none' || /search/i.test(glyph)) return 'glyph: ' + glyph;
+    if (iconBox.width < 8 || iconBox.width > 40) return 'icon width: ' + iconBox.width;
+    if (iconBox.right > textStart) return 'icon ends at ' + iconBox.right + ', text starts at ' + textStart;
+    if (iconBox.top < inputBox.top || iconBox.bottom > inputBox.bottom) return 'icon outside the field vertically';
+    return 'ok';
+})()`;
+const dialogSize = `(() => { const r = document.querySelector('dialog.jfs-dialog').getBoundingClientRect(); return Math.round(r.width) + 'x' + Math.round(r.height); })()`;
+// Opens a dialog in each theme, checks the search icon, and saves screenshots. Leaves the dark theme on.
+const themedShots = async (name, open, ready) => {
+    let width = 0;
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 2, mobile: false });
+    for (const theme of ['dark', 'light']) {
+        await setTheme(theme);
+        await waitFor(shown(name === 'borrow' ? 'jellyfin-share-borrow' : 'jellyfin-share-control'), `the ${name} button (${theme})`);
+        await open();
+        await waitFor(ready, `the ${name} dialog (${theme})`);
+        // The share dialog shows its search field from 7 recipients on; show it to check the icon.
+        await evaluate(`(() => { const s = document.querySelector('dialog.jfs-dialog input.jfs-search'); if (s) s.hidden = false; })()`);
+        await sleep(500); // posters and the icon font
+        const result = await evaluate(searchIconCheck);
+        check(`${name} dialog (${theme}): the search icon renders once, left of the text`, result === 'ok', result);
+        if (shotDir) {
+            mkdirSync(shotDir, { recursive: true });
+            const shot = await send('Page.captureScreenshot', { format: 'png' });
+            writeFileSync(`${shotDir}/${name}-${theme}.png`, Buffer.from(shot.result.data, 'base64'));
+        }
+        const size = await evaluate(dialogSize);
+        console.log(`      ${name} dialog (${theme}): ${size}`);
+        // Dark themes keep #202020 with white text; light themes take the page's colours (class jfs-light).
+        const colours = await evaluate(`(() => {
+            const d = document.querySelector('dialog.jfs-dialog');
+            const c = getComputedStyle(d);
+            return c.backgroundColor + ' / ' + c.color + ' / ' + d.classList.contains('jfs-light');
+        })()`);
+        check(`${name} dialog (${theme}): follows the theme`, theme === 'dark'
+            ? colours === 'rgb(32, 32, 32) / rgb(255, 255, 255) / false'
+            : /^rgb\((2[0-4]\d|25[0-5]), /.test(colours) && colours.endsWith(' / true'), colours);
+        // The colours the client chose, and those of the elements it derives them from.
+        console.log(`      ${name} dialog (${theme}): ` + await evaluate(`(() => {
+            const d = getComputedStyle(document.querySelector('dialog.jfs-dialog'));
+            const bg = sel => { const e = document.querySelector(sel); return e ? sel + ' ' + getComputedStyle(e).backgroundColor : sel + ' missing'; };
+            return 'background ' + d.backgroundColor + ', text ' + d.color + ' | '
+                + ['.skinBody', '.backgroundContainer', 'body', 'html'].map(bg).join(', ');
+        })()`));
+        width = width || parseInt(size, 10);
+        await evaluate(`document.querySelector('dialog.jfs-dialog')?.close()`);
+    }
+    await setTheme('dark');
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    return width;
+};
+
 // Bob's movies as Jellyfin lists them to him.
 const bobMovies = `ApiClient.getItems(ApiClient.getCurrentUserId(), { recursive: true, includeItemTypes: 'Movie' }).then(r => r.Items.map(i => i.Id))`;
 
@@ -114,6 +190,58 @@ try {
     await evaluate(`${bobButton}.click()`);
     await waitFor(`${bobButton}?.textContent === 'Unshare'`, 'the share');
     check('Share creates the link', existsSync(link));
+    // e2e.py leaves carol owning her own library and viewing bob's: she sees bob's copy.
+    await waitFor(`${row('carol')}?.querySelector('.jfs-state')?.textContent.includes('Already sees')`, 'carol seeing bob\'s copy');
+    check('carol, who sees bob\'s copy, gets no Share button', await evaluate(`!${row('carol')}.querySelector('.jfs-action')`),
+        await evaluate(`${row('carol')}.textContent`));
+    check('bob\'s copy shows its viewers as stacked avatars', await evaluate(`(() => {
+        const stack = ${row('bob')}.querySelector('.jfs-stack');
+        return !!stack && [...stack.querySelectorAll('.jfs-avatar')].map(a => a.title).join(',') === 'bob,carol';
+    })()`), await evaluate(`[...${row('bob')}.querySelectorAll('.jfs-avatar')].map(a => a.title).join(',')`));
+    check('bob\'s row says carol also sees it', (await evaluate(`${row('bob')}.textContent`)).includes('Also seen by carol'),
+        await evaluate(`${row('bob')}.textContent`));
+    // The viewer stack, in both themes: hovering spreads the avatars over the text without moving it.
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 2, mobile: false });
+    for (const theme of ['dark', 'light']) {
+        await evaluate(`document.querySelector('dialog.jfs-dialog')?.close()`);
+        await setTheme(theme);
+        await waitFor(shown('jellyfin-share-control'), `the share button (${theme})`);
+        await evaluate(`document.querySelector('#jellyfin-share-control').click()`);
+        await waitFor(`${row('bob')}?.querySelector('.jfs-action')?.textContent === 'Unshare' && !!${row('bob')}.querySelector('.jfs-stack')`, `bob's row (${theme})`);
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+        await sleep(400);
+        const nameLeft = () => evaluate(`Math.round(${row('bob')}.querySelector('.jfs-name').getBoundingClientRect().left)`);
+        const before = await nameLeft();
+        if (shotDir) {
+            mkdirSync(shotDir, { recursive: true });
+            const shot = await send('Page.captureScreenshot', { format: 'png' });
+            writeFileSync(`${shotDir}/share-stack-${theme}.png`, Buffer.from(shot.result.data, 'base64'));
+        }
+        const point = await evaluate(`(() => { const r = ${row('bob')}.querySelector('.jfs-stack .jfs-avatar').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point[0], y: point[1] });
+        await sleep(500);
+        const after = await nameLeft();
+        check(`viewer stack (${theme}): hovering does not move the name`, before === after, `${before} → ${after}`);
+        // The last avatar spread furthest; whatever is drawn at its centre must be that avatar, not the text.
+        const onTop = await evaluate(`(() => {
+            const avatars = [...${row('bob')}.querySelectorAll('.jfs-stack .jfs-avatar')];
+            const last = avatars[avatars.length - 1].getBoundingClientRect();
+            const hit = document.elementFromPoint(last.left + last.width / 2, last.top + last.height / 2);
+            return avatars.some(a => a === hit || a.contains(hit)) ? 'ok' : (hit?.className || hit?.tagName);
+        })()`);
+        check(`viewer stack (${theme}): spread avatars are drawn above the text`, onTop === 'ok', onTop);
+        if (shotDir) {
+            const shot = await send('Page.captureScreenshot', { format: 'png' });
+            writeFileSync(`${shotDir}/share-stack-${theme}-hover.png`, Buffer.from(shot.result.data, 'base64'));
+        }
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+    }
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await evaluate(`document.querySelector('dialog.jfs-dialog')?.close()`);
+    await setTheme('dark');
+    await waitFor(shown('jellyfin-share-control'), 'the share button');
+    await evaluate(`document.querySelector('#jellyfin-share-control').click()`);
+    await waitFor(`${bobButton}?.textContent === 'Unshare'`, 'the dialog again');
     await evaluate(`${bobButton}.click()`);
     await waitFor(`${bobButton}?.textContent === 'Share'`, 'the unshare');
     check('Unshare removes the link', !existsSync(link));
@@ -125,6 +253,10 @@ try {
     await evaluate(`location.hash = '#/home'`);
     await waitFor(shown('jellyfin-share-borrow'), 'the Borrow button on the home page');
     check('Borrow appears on the home page', true);
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    const borrowWidth = await themedShots('borrow', () => evaluate(`document.querySelector('#jellyfin-share-borrow').click()`),
+        `${row('Film')}?.querySelector('.jfs-action')?.textContent === 'Borrow' && !!document.querySelector('dialog.jfs-dialog.jfs-dialog-catalog')`);
+    await waitFor(shown('jellyfin-share-borrow'), 'the Borrow button after the screenshots');
     await evaluate(`document.querySelector('#jellyfin-share-borrow').click()`);
     await waitFor(`${row('Film')}?.querySelector('.jfs-action')?.textContent === 'Borrow'`, 'the catalog');
     check('the catalog lists alice\'s movie', true);
@@ -174,13 +306,17 @@ try {
     await evaluate(`${row('bob')}.querySelector('.jfs-action').click()`);
     await waitFor(`${row('bob')}?.querySelector('.jfs-action')?.textContent === 'Share'`, 'the revoke');
     check('alice revokes the borrow', !existsSync(link));
+    await evaluate(`document.querySelector('dialog.jfs-dialog')?.close()`);
+    const shareWidth = await themedShots('share', () => evaluate(`document.querySelector('#jellyfin-share-control').click()`),
+        `${row('bob')}?.querySelector('.jfs-action')?.textContent === 'Share'`);
+    check('the Borrow dialog is wider than the share dialog', borrowWidth > shareWidth, `${borrowWidth} vs ${shareWidth} px`);
 
     check('only plugin routes are used',
         pluginRequests.length > 0 && pluginRequests.every(r => /^200 \/JellyfinShare\/|^404 \/JellyfinShare\/Received\//.test(r)),
         pluginRequests.join(', '));
     check('no page exceptions', exceptions.length === 0, exceptions.join('; '));
 } catch (error) {
-    check('browser flow', false, `${error.message}; dialog: ${await evaluate(dialogText)}`);
+    check('browser flow', false, `${error.message}; dialog: ${await evaluate(dialogText)}; requests: ${pluginRequests.slice(-6).join(', ')}; exceptions: ${exceptions.join('; ')}`);
 }
 
 ws.close();

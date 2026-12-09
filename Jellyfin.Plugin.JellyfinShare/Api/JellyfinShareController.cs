@@ -41,6 +41,10 @@ public class JellyfinShareController : ControllerBase
 
     private const string CatalogPath = "catalog";
 
+    private const string SidecarTooOld = "The sidecar does not serve plugin API v2. Update jellyfin-share to 3.0.0 or later.";
+
+    private const string PluginTooOld = "The sidecar no longer serves the plugin API this plugin uses. Update the Jellyfin Share plugin.";
+
     /// <summary>
     /// Limit for the library settings body: far above any real number of libraries.
     /// </summary>
@@ -95,11 +99,22 @@ public class JellyfinShareController : ControllerBase
             var root = json.RootElement;
             if (response.StatusCode != StatusCodes.Status200OK)
             {
-                var message = root.TryGetProperty("message", out var m) ? m.GetString() : null;
-                return new SidecarStatus(true, false, null, $"HTTP {response.StatusCode}: {message}");
+                var code = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("code", out var c) ? c.GetString() : null;
+                var message = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("message", out var m) ? m.GetString() : null;
+                return response.StatusCode switch
+                {
+                    StatusCodes.Status404NotFound when code == "not_found" => new SidecarStatus(true, false, null, SidecarTooOld),
+                    StatusCodes.Status410Gone => new SidecarStatus(true, false, null, PluginTooOld),
+                    _ => new SidecarStatus(true, false, null, $"HTTP {response.StatusCode}: {message}"),
+                };
             }
 
             var version = root.TryGetProperty("apiVersion", out var v) && v.TryGetInt32(out var n) ? n : (int?)null;
+            if (version != SidecarClient.ApiVersion)
+            {
+                return new SidecarStatus(true, false, version, version > SidecarClient.ApiVersion ? PluginTooOld : SidecarTooOld);
+            }
+
             var ready = root.TryGetProperty("ready", out var r) && r.ValueKind == JsonValueKind.True;
             return new SidecarStatus(
                 true,
@@ -185,8 +200,8 @@ public class JellyfinShareController : ControllerBase
     /// Lists the libraries the current user can borrow from.
     /// </summary>
     /// <remarks>
-    /// Empty when nothing is lent to the user. A <c>404 not_found</c> means a sidecar without borrowing
-    /// (before 2.3.0), so the client hides it.
+    /// Empty when nothing is lent to the user. A <c>404 not_found</c> means a sidecar that does not serve plugin
+    /// API v2 (before 3.0.0), so the client hides borrowing.
     /// </remarks>
     /// <param name="cancellationToken">Cancels the request.</param>
     /// <returns>The lending libraries from the sidecar, or an error.</returns>
@@ -273,8 +288,8 @@ public class JellyfinShareController : ControllerBase
     /// Gets the movie and series libraries with their ownership settings, owners, receivers and problems.
     /// </summary>
     /// <remarks>
-    /// The sidecar stores the settings; the plugin keeps no copy. A <c>404 not_found</c> means a sidecar that
-    /// predates library settings.
+    /// The sidecar stores the settings; the plugin keeps no copy. A <c>404 not_found</c> means a sidecar before
+    /// 3.0.0, which does not serve plugin API v2.
     /// </remarks>
     /// <param name="cancellationToken">Cancels the request.</param>
     /// <returns>The libraries from the sidecar, or an error.</returns>
@@ -287,7 +302,7 @@ public class JellyfinShareController : ControllerBase
     /// Replaces the library ownership settings.
     /// </summary>
     /// <remarks>
-    /// The JSON body, <c>{"revision": n, "libraries": {"id": {"mode": ..., "userId": ..., "receive": ...}}}</c>,
+    /// The JSON body, <c>{"revision": n, "libraries": {"id": {"owners": [...], "receive": ..., "lend": ...}}}</c>,
     /// is forwarded unchanged; the sidecar validates it. A stale revision answers <c>409 conflict</c>.
     /// </remarks>
     /// <param name="cancellationToken">Cancels the request.</param>
@@ -303,7 +318,7 @@ public class JellyfinShareController : ControllerBase
     /// </summary>
     /// <remarks>
     /// Takes the same body as <see cref="PutLibraries"/>, forwarded unchanged; the revision is not checked. A
-    /// <c>404 not_found</c> means a sidecar without previews.
+    /// <c>404 not_found</c> means a sidecar before 3.0.0.
     /// </remarks>
     /// <param name="cancellationToken">Cancels the request.</param>
     /// <returns>The previewed libraries, as for <see cref="GetLibraries"/>, or an error.</returns>

@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.JellyfinShare.Sidecar;
 
 /// <summary>
-/// Asks the sidecar to re-read users and libraries (POST /plugin/v1/refresh) after changes in Jellyfin.
+/// Asks the sidecar to re-read users and libraries (POST /plugin/v2/refresh) after changes in Jellyfin.
 /// </summary>
 /// <remarks>
 /// Changes come in bursts (a library scan, a user edit that saves several fields), so requests are coalesced:
@@ -223,7 +223,7 @@ public sealed class SidecarRefreshScheduler : IDisposable
                 _unsupportedFor = settings;
                 _unsupportedUntil = DateTime.UtcNow + _unsupportedRetry;
                 _logger.LogInformation(
-                    "Jellyfin Share: the sidecar does not support refresh notifications; it re-reads users and libraries periodically. Update the sidecar to apply changes immediately");
+                    "Jellyfin Share: the sidecar does not serve plugin API v2, so it cannot be notified of changes. Update jellyfin-share to 3.0.0 or later");
                 break;
             case StatusCodes.Status401Unauthorized:
                 _logger.LogError("Jellyfin Share: the sidecar rejected the plugin token. Set the same value as its PLUGIN_TOKEN");

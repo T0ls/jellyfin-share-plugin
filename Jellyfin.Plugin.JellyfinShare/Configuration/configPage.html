@@ -33,6 +33,13 @@
             #JellyfinShareConfigPage .jfs-senders { display: grid; grid-template-columns: repeat(auto-fill, minmax(11em, 1fr)); gap: 0.3em 1em; margin: -0.4em 0 1.2em; padding: 0.7em 0.9em; border-radius: 0.3em; background: rgba(128, 128, 128, 0.1); }
             #JellyfinShareConfigPage .jfs-senders .checkboxContainer { margin: 0; }
             #JellyfinShareConfigPage .jfs-senders-note { grid-column: 1 / -1; margin: 0 0 0.3em; opacity: 0.7; font-size: 0.9em; }
+            #JellyfinShareConfigPage .jfs-subheading { margin: 0 0 0.5em; font-size: 1em; font-weight: 600; }
+            #JellyfinShareConfigPage .jfs-owners-block .jfs-senders { margin-top: 0; }
+            #JellyfinShareConfigPage .jfs-ineligible { opacity: 0.6; }
+            #JellyfinShareConfigPage .jfs-badge-unconfigured { background: #ff9800; color: #000; }
+            #JellyfinShareConfigPage .jfs-unconfigured { padding: 0.8em 1em; border-left: 3px solid #ff9800; border-radius: 0.25em; background: rgba(255, 152, 0, 0.1); }
+            #JellyfinShareConfigPage .jfs-unconfigured p { margin: 0 0 0.8em; }
+            #JellyfinShareConfigPage .jfs-unconfigure { margin: 1em 0 0; font-size: 0.9em; }
             #JellyfinShareConfigPage .jfs-summary { display: grid; grid-template-columns: max-content 1fr; gap: 0.4em 1.2em; margin: 0; padding-top: 0.9em; border-top: 1px solid rgba(128, 128, 128, 0.25); }
             #JellyfinShareConfigPage .jfs-summary dt { opacity: 0.7; }
             #JellyfinShareConfigPage .jfs-summary dd { margin: 0; }
@@ -79,18 +86,20 @@
                 </form>
 
                 <form id="JellyfinShareLibrariesForm" class="jfs-section">
-                    <h2 class="sectionTitle">Library ownership</h2>
+                    <h2 class="sectionTitle">Libraries</h2>
                     <p class="fieldDescription">
-                        Owners can share the items of a movie or series library with other users. A share goes into a
-                        library of the same kind that the recipient can open and that receives shares from the user
-                        who shares. Users with access to all libraries never receive shares. Settings are stored by
-                        the sidecar and apply at once.
+                        For each movie and series library, choose its owners among the users who can open it. Owners
+                        share its items with other users and receive shares and borrows into it. Everyone else who can
+                        open it is a viewer: they see everything in it, including what its owners received, and change
+                        nothing. A share goes into a library of the same kind that the recipient owns and that receives
+                        from the user who shares. Users with access to all libraries never receive or borrow.
                     </p>
-                    <p class="fieldDescription" id="JellyfinShareLendingHelp" hidden>
-                        A library that lends lets users who cannot open it browse its titles and borrow items into a
-                        receiving library of their own, without asking an owner. Borrowers see every movie or series
+                    <p class="fieldDescription">
+                        A library that is not configured is left alone: nobody shares from it, and it receives and lends
+                        nothing. A library that lends lets users who cannot open it browse its titles and borrow items
+                        into a receiving library they own, without asking an owner. Borrowers see every movie or series
                         title in it, so turn lending on only for libraries whose contents you are happy to show.
-                        Owners see borrowers in the share dialog and can remove a borrow there.
+                        Settings are stored by the sidecar and apply at once; they never move files.
                     </p>
                     <div id="JellyfinShareLibraries"></div>
                     <p id="JellyfinShareLibrariesStatus" role="status"></p>
@@ -143,32 +152,33 @@
                         .then(result => {
                             status.textContent = result.Ready
                                 ? 'Connected to the sidecar (plugin API v' + result.ApiVersion + ').'
-                                : (result.Reachable ? 'Sidecar reachable, but not ready' : 'Sidecar not reachable') + ': ' + result.Error;
+                                : result.Reachable ? 'The sidecar answered, but cannot be used: ' + result.Error : 'Sidecar not reachable: ' + result.Error;
                         })
                         .catch(() => { status.textContent = 'Request failed. Check the Jellyfin logs.'; });
                 });
 
-                // Library ownership. The sidecar stores the settings; this page reads and writes them through the
-                // plugin's /JellyfinShare/Libraries, which forwards to the sidecar's /plugin/v1/libraries. While the
+                // Libraries (plugin API v2). The sidecar stores the settings; this page reads and writes them through
+                // the plugin's /JellyfinShare/Libraries, which forwards to the sidecar's /plugin/v2/libraries. While the
                 // administrator edits, /JellyfinShare/Libraries/Preview shows the result before saving.
+                // A setting is {owners, receive, receiveFrom?, lend, lendTo?}, or null for a library that is not
+                // configured. PUT replaces every setting: a library left out becomes not configured, so every
+                // configured library is always sent.
                 const librariesUrl = path => ApiClient.getUrl('JellyfinShare/Libraries' + (path || ''));
                 const librariesList = page.querySelector('#JellyfinShareLibraries');
                 const librariesStatus = page.querySelector('#JellyfinShareLibrariesStatus');
                 const saveButton = page.querySelector('#JellyfinShareLibrariesSave');
-                const modes = [
-                    ['auto', 'Automatic', 'The only user who can open this library, if exactly one can. Users with access to all libraries do not count.'],
-                    ['user', 'A specific user', 'The user chosen below, who must be able to open this library.'],
-                    ['everyone', 'Everyone with access', 'Every user who can open this library.'],
-                    ['none', 'Nobody', 'Nobody can share items from this library.'],
-                ];
                 const previewDelay = 300;
+                const reasons = {
+                    owns_no_library: 'owns no library of this kind',
+                    opens_library: 'can already open this library',
+                    all_libraries: 'has access to all libraries',
+                    no_receiving_library: 'owns no library of this kind that receives',
+                };
                 let revision = null;
-                let senders = null;       // every enabled user, from sidecars that support receiveFrom (2.2.0)
-                let lending = false;      // whether the sidecar takes lend and lendTo ("lend" in features, 2.3.0)
-                let loading = 0;          // increases with every load and save, so late answers are ignored
-                let previewRequest = 0;   // the same for previews
+                let users = [];            // every enabled user
+                let loading = 0;           // increases with every load and save, so late answers are ignored
+                let previewRequest = 0;    // the same for previews
                 let previewTimer = null;
-                let previewSupported = true;
                 let dirty = false;
 
                 const element = (tag, props = {}, children = []) => {
@@ -177,15 +187,21 @@
                     node.append(...children);
                     return node;
                 };
-                const names = users => users.length ? users.map(u => u.name).join(', ') : 'Nobody';
+                const names = list => list.length ? list.map(u => u.name).join(', ') : 'Nobody';
                 // "Bob", or "Bob (from Alice, Samu)" when only some senders' shares land in the library for Bob.
                 const receiverNames = receivers => receivers.length
                     ? receivers.map(r => Array.isArray(r.from) ? r.name + ' (from ' + names(r.from) + ')' : r.name).join(', ')
                     : 'Nobody';
-                const senderKey = setting => setting.receive !== false && Array.isArray(setting.receiveFrom)
-                    ? [...setting.receiveFrom].sort().join(',') : null;
-                const borrowerKey = setting => setting.lend === true && Array.isArray(setting.lendTo)
-                    ? [...setting.lendTo].sort().join(',') : null;
+                const sortedKey = list => Array.isArray(list) ? [...list].sort().join(',') : null;
+                // Compares two settings, either of which may be null (not configured).
+                const sameSetting = (a, b) => {
+                    if (!a || !b) return !a && !b;
+                    return sortedKey(a.owners) === sortedKey(b.owners)
+                        && (a.receive !== false) === (b.receive !== false)
+                        && (a.receive === false || sortedKey(a.receiveFrom) === sortedKey(b.receiveFrom))
+                        && (a.lend === true) === (b.lend === true)
+                        && (a.lend !== true || sortedKey(a.lendTo) === sortedKey(b.lendTo));
+                };
 
                 // Turns a failed ApiClient.fetch (a Response) into the plugin's {code, message} error body.
                 const readError = async failure => {
@@ -197,9 +213,11 @@
                 };
                 const describeError = error => {
                     if (error.status === 404 && error.code === 'not_found') {
-                        return 'This sidecar does not support library settings. Update jellyfin-share to 2.0.0 or later.';
+                        return 'This sidecar does not serve plugin API v2. Update jellyfin-share to 3.0.0 or later.';
                     }
                     switch (error.code) {
+                        case 'api_version_unsupported':
+                            return 'The sidecar no longer serves the plugin API this plugin uses. Update the Jellyfin Share plugin.';
                         case 'plugin_not_configured':
                             return 'Set the sidecar URL and plugin token above, save, then reload the libraries.';
                         case 'sidecar_unavailable':
@@ -217,77 +235,66 @@
                     template.innerHTML = html;
                     return template.content.firstElementChild;
                 };
-                const sameSetting = (a, b) => a.mode === b.mode && (a.receive !== false) === (b.receive !== false)
-                    && (a.mode !== 'user' || a.userId === b.userId) && senderKey(a) === senderKey(b)
-                    && (a.lend === true) === (b.lend === true) && borrowerKey(a) === borrowerKey(b);
 
-                // A checkbox per enabled user, for receiveFrom and lendTo. IDs saved earlier for users who were deleted
-                // or disabled since stay checked: the sidecar keeps and ignores them.
-                const userChoice = (idPrefix, className, saved, note) => {
-                    const list = element('div', { className: 'jfs-senders' }, [
-                        element('p', { className: 'jfs-senders-note', textContent: note })]);
+                // A list of user checkboxes. entries: [{id, label, checked}]. Returns {list, boxes}, where each box has
+                // a .label span and a setEligible(eligible, reason) method: an ineligible user is disabled with the
+                // reason, unless already ticked, so that it can still be unticked.
+                const checkboxList = (idPrefix, className, note, entries) => {
+                    const list = element('div', { className: 'jfs-senders' }, note ? [element('p', { className: 'jfs-senders-note', textContent: note })] : []);
                     const boxes = [];
-                    const add = (userId, label, checked) => {
+                    for (const entry of entries) {
                         const box = fromHtml('<div class="checkboxContainer"><label>'
                             + '<input type="checkbox" is="emby-checkbox" /><span></span></label></div>');
                         const input = box.querySelector('input');
                         input.classList.add(className);
-                        input.id = idPrefix + userId;
-                        input.value = userId;
-                        input.checked = checked;
-                        box.querySelector('span').textContent = label;
+                        input.id = idPrefix + entry.id;
+                        input.value = entry.id;
+                        input.checked = entry.checked;
+                        const label = box.querySelector('span');
+                        label.textContent = entry.label;
+                        input.setEligible = (eligible, reason) => {
+                            input.disabled = !eligible && !input.checked;
+                            label.textContent = eligible || !reason ? entry.label : entry.label + ' (' + (reasons[reason] || reason) + ')';
+                            box.classList.toggle('jfs-ineligible', !eligible);
+                        };
                         boxes.push(input);
                         list.append(box);
-                    };
-                    for (const user of senders || []) {
-                        add(user.id, user.name, !!saved && saved.includes(user.id));
-                    }
-                    for (const userId of saved || []) {
-                        if (!(senders || []).some(u => u.id === userId)) add(userId, 'Removed or disabled user', true);
                     }
                     return { list, boxes };
                 };
+                // Entries for every user in candidates ({id, name}), plus saved IDs that are not among them.
+                const userEntries = (candidates, saved, missingLabel) => {
+                    const entries = candidates.map(u => ({ id: u.id, label: u.name, checked: !!saved && saved.includes(u.id) }));
+                    for (const id of saved || []) {
+                        if (!candidates.some(u => u.id === id)) entries.push({ id, label: missingLabel(id), checked: true });
+                    }
+                    return entries;
+                };
+                const userName = id => (users.find(u => u.id === id) || {}).name;
 
                 const renderLibrary = library => {
-                    const saved = library.setting || { mode: 'auto', receive: true };
+                    const saved = library.setting || null;
                     const id = 'JellyfinShareLibrary-' + library.id;
+                    let configured = !!saved;
 
-                    const modeContainer = fromHtml('<div class="selectContainer"><label class="selectLabel">Owners</label>'
-                        + '<select is="emby-select" class="jfs-mode"></select><div class="fieldDescription"></div></div>');
-                    const mode = modeContainer.querySelector('select');
-                    mode.id = id + '-mode';
-                    modeContainer.querySelector('label').htmlFor = mode.id;
-                    mode.append(...modes.map(([value, label]) => element('option', { value, textContent: label })));
-                    mode.value = saved.mode;
-                    const modeDescription = modeContainer.querySelector('.fieldDescription');
-
-                    const userContainer = fromHtml('<div class="selectContainer"><label class="selectLabel">Owner</label>'
-                        + '<select is="emby-select" class="jfs-user"></select></div>');
-                    const user = userContainer.querySelector('select');
-                    user.id = id + '-user';
-                    userContainer.querySelector('label').htmlFor = user.id;
-                    user.append(...library.access.map(u => element('option', {
-                        value: u.id,
-                        textContent: u.allLibraries ? u.name + ' (access to all libraries)' : u.name,
-                    })));
-                    if (saved.userId && !library.access.some(u => u.id === saved.userId)) {
-                        // Keep a saved user who cannot open the library any more; the problems say why.
-                        user.prepend(element('option', { value: saved.userId, textContent: 'A user without access to this library' }));
+                    // Owners: the users who can open the library. The others are viewers.
+                    const ownerChoice = checkboxList(id + '-owner-', 'jfs-owner',
+                        'Owners share its items and receive into it. Everyone else who can open it is a viewer: sees everything in it, changes nothing.',
+                        userEntries(library.access.map(u => ({ id: u.id, name: u.allLibraries ? u.name + ' (access to all libraries)' : u.name })),
+                            saved && saved.owners,
+                            ownerId => userName(ownerId) ? userName(ownerId) + ' (cannot open this library)' : 'Removed or disabled user'));
+                    const ownerBoxes = ownerChoice.boxes;
+                    const ownersBlock = element('div', { className: 'jfs-owners-block' }, [
+                        element('h4', { className: 'jfs-subheading', textContent: 'Owners' }), ownerChoice.list]);
+                    if (!library.access.length && !(saved && saved.owners.length)) {
+                        ownerChoice.list.append(element('p', { className: 'jfs-senders-note', textContent: 'Nobody can open this library.' }));
                     }
-                    if (saved.userId) user.value = saved.userId;
-                    const showUser = () => {
-                        userContainer.hidden = mode.value !== 'user';
-                        modeDescription.textContent = (modes.find(m => m[0] === mode.value) || [])[2] || '';
-                    };
-                    showUser();
 
                     const receiveContainer = fromHtml('<div class="jfs-toggle"><label class="jfs-switch">'
                         + '<input type="checkbox" role="switch" class="jfs-receive" /><span>Receives shares</span></label></div>');
                     const receive = receiveContainer.querySelector('input');
                     receive.id = id + '-receive';
-                    receive.checked = saved.receive !== false;
-
-                    // Senders: everyone, or chosen users. Sidecars before 2.2.0 send no users and take no receiveFrom.
+                    receive.checked = !saved || saved.receive !== false;
                     const fromContainer = fromHtml('<div class="selectContainer"><label class="selectLabel">Receives shares from</label>'
                         + '<select is="emby-select" class="jfs-from"></select></div>');
                     const from = fromContainer.querySelector('select');
@@ -295,25 +302,17 @@
                     fromContainer.querySelector('label').htmlFor = from.id;
                     from.append(element('option', { value: 'all', textContent: 'Everyone' }),
                         element('option', { value: 'some', textContent: 'Only the users chosen below' }));
-                    const savedSenders = saved.receive !== false && Array.isArray(saved.receiveFrom) ? saved.receiveFrom : null;
+                    const savedSenders = saved && saved.receive !== false && Array.isArray(saved.receiveFrom) ? saved.receiveFrom : null;
                     from.value = savedSenders ? 'some' : 'all';
-                    const senderChoice = userChoice(id + '-from-', 'jfs-sender', savedSenders,
-                        'Shares from these users land in this library. With none chosen, it receives from nobody.');
-                    const senderList = senderChoice.list;
-                    const senderBoxes = senderChoice.boxes;
-                    const showSenders = () => {
-                        fromContainer.hidden = !senders || !receive.checked;
-                        senderList.hidden = fromContainer.hidden || from.value !== 'some';
-                    };
-                    showSenders();
+                    const senderChoice = checkboxList(id + '-from-', 'jfs-sender',
+                        'Shares from these users land in this library. With none chosen, it receives from nobody.',
+                        userEntries(library.senders || users, savedSenders, () => 'Removed or disabled user'));
 
-                    // Lending (sidecar 2.3.0): users who cannot open this library may borrow its items. Shown only
-                    // when the sidecar lists "lend" in features; older sidecars reject lend.
                     const lendContainer = fromHtml('<div class="jfs-toggle"><label class="jfs-switch">'
                         + '<input type="checkbox" role="switch" class="jfs-lend" /><span>Lends to borrowers</span></label></div>');
                     const lend = lendContainer.querySelector('input');
                     lend.id = id + '-lend';
-                    lend.checked = saved.lend === true;
+                    lend.checked = !!saved && saved.lend === true;
                     const toContainer = fromHtml('<div class="selectContainer"><label class="selectLabel">Lends to</label>'
                         + '<select is="emby-select" class="jfs-to"></select></div>');
                     const to = toContainer.querySelector('select');
@@ -321,116 +320,151 @@
                     toContainer.querySelector('label').htmlFor = to.id;
                     to.append(element('option', { value: 'all', textContent: 'Everyone' }),
                         element('option', { value: 'some', textContent: 'Only the users chosen below' }));
-                    const savedBorrowers = saved.lend === true && Array.isArray(saved.lendTo) ? saved.lendTo : null;
+                    const savedBorrowers = saved && saved.lend === true && Array.isArray(saved.lendTo) ? saved.lendTo : null;
                     to.value = savedBorrowers ? 'some' : 'all';
-                    const borrowerChoice = userChoice(id + '-to-', 'jfs-borrower', savedBorrowers,
-                        'These users can browse this library and borrow its items into a library of their own. With none chosen, it lends to nobody.');
-                    const borrowerList = borrowerChoice.list;
-                    const borrowerBoxes = borrowerChoice.boxes;
-                    const lendRow = element('div', { className: 'jfs-receive-row' }, [lendContainer, toContainer]);
-                    const showBorrowers = () => {
-                        lendRow.hidden = !lending;
-                        toContainer.hidden = !lending || !lend.checked;
-                        borrowerList.hidden = toContainer.hidden || to.value !== 'some';
+                    const borrowerChoice = checkboxList(id + '-to-', 'jfs-borrower',
+                        'These users can browse this library and borrow its items into a library they own. With none chosen, it lends to nobody.',
+                        userEntries(library.borrowers || users, savedBorrowers, () => 'Removed or disabled user'));
+
+                    const eligibility = (boxes, entries) => {
+                        const byId = new Map((entries || []).map(e => [e.id, e]));
+                        for (const box of boxes) {
+                            const entry = byId.get(box.value);
+                            box.setEligible(!entry || entry.eligible !== false, entry && entry.reason);
+                        }
                     };
-                    showBorrowers();
 
                     const unsaved = element('span', { className: 'jfs-badge jfs-badge-unsaved', textContent: 'Unsaved', hidden: true });
+                    const unconfiguredBadge = element('span', { className: 'jfs-badge jfs-badge-unconfigured', textContent: 'Not configured' });
+                    const configureButton = fromHtml('<button is="emby-button" type="button" class="raised button-submit emby-button jfs-configure"><span>Configure this library</span></button>');
+                    const unconfiguredPanel = element('div', { className: 'jfs-unconfigured' }, [
+                        element('p', { textContent: 'Not configured: nobody shares from this library, and it receives and lends nothing. '
+                            + (library.suggestedOwners && library.suggestedOwners.length
+                                ? 'Configuring it proposes ' + names(library.suggestedOwners.map(o => ({ name: userName(o) || o }))) + ' as owner.'
+                                : 'Configure it to choose its owners.') }),
+                        configureButton,
+                    ]);
+                    const resetButton = fromHtml('<button is="emby-button" type="button" class="raised emby-button jfs-unconfigure"><span>Set as not configured</span></button>');
+
                     const ownersLabel = element('dt');
                     const owners = element('dd', { className: 'jfs-owners' });
+                    const viewersLabel = element('dt');
+                    const viewers = element('dd', { className: 'jfs-viewers' });
                     const receiversLabel = element('dt');
                     const receivers = element('dd', { className: 'jfs-receivers' });
-                    const borrowersLabel = element('dt', { hidden: !lending });
-                    const borrowers = element('dd', { className: 'jfs-borrowers', hidden: !lending });
+                    const borrowersLabel = element('dt');
+                    const borrowers = element('dd', { className: 'jfs-borrowers' });
                     const problems = element('ul', { className: 'jfs-problems' });
+
+                    const settingsBody = element('div', { className: 'jfs-settings' }, [
+                        ownersBlock,
+                        element('div', { className: 'jfs-receive-row' }, [receiveContainer, fromContainer]),
+                        senderChoice.list,
+                        element('div', { className: 'jfs-receive-row' }, [lendContainer, toContainer]),
+                        borrowerChoice.list,
+                        element('dl', { className: 'jfs-summary' },
+                            [ownersLabel, owners, viewersLabel, viewers, receiversLabel, receivers, borrowersLabel, borrowers]),
+                        resetButton,
+                    ]);
+
+                    const show = () => {
+                        unconfiguredPanel.hidden = configured;
+                        settingsBody.hidden = !configured;
+                        unconfiguredBadge.hidden = configured;
+                        fromContainer.hidden = !receive.checked;
+                        senderChoice.list.hidden = !receive.checked || from.value !== 'some';
+                        toContainer.hidden = !lend.checked;
+                        borrowerChoice.list.hidden = !lend.checked || to.value !== 'some';
+                    };
 
                     const node = element('section', { className: 'jfs-library' }, [
                         element('div', { className: 'jfs-library-header' }, [
                             element('div', { className: 'jfs-library-title' }, [
                                 element('h3', { className: 'jfs-library-name', textContent: library.name }),
                                 element('span', { className: 'jfs-badge', textContent: library.kind === 'series' ? 'Shows' : 'Movies' }),
+                                unconfiguredBadge,
                                 unsaved,
                             ]),
                             element('p', { className: 'jfs-locations', textContent: library.locations.join(', ') }),
                         ]),
-                        element('div', { className: 'jfs-library-body' }, [
-                            element('div', { className: 'jfs-fields' }, [modeContainer, userContainer]),
-                            element('div', { className: 'jfs-receive-row' }, [receiveContainer, fromContainer]),
-                            senderList,
-                            lendRow,
-                            borrowerList,
-                            element('dl', { className: 'jfs-summary' },
-                                [ownersLabel, owners, receiversLabel, receivers, borrowersLabel, borrowers]),
-                            problems,
-                        ]),
+                        element('div', { className: 'jfs-library-body' }, [unconfiguredPanel, settingsBody, problems]),
                     ]);
                     node.dataset.libraryId = library.id;
                     node.readSetting = () => {
-                        const value = { mode: mode.value, receive: receive.checked };
-                        if (mode.value === 'user') value.userId = user.value;
-                        if (senders && receive.checked && from.value === 'some') {
-                            value.receiveFrom = senderBoxes.filter(box => box.checked).map(box => box.value).sort();
+                        if (!configured) return null;
+                        const value = { owners: ownerBoxes.filter(b => b.checked).map(b => b.value).sort(), receive: receive.checked, lend: lend.checked };
+                        if (receive.checked && from.value === 'some') {
+                            value.receiveFrom = senderChoice.boxes.filter(b => b.checked).map(b => b.value).sort();
                         }
-                        if (lending) {
-                            // Always sent: a library left without lend stops lending.
-                            value.lend = lend.checked;
-                            if (lend.checked && to.value === 'some') {
-                                value.lendTo = borrowerBoxes.filter(box => box.checked).map(box => box.value).sort();
-                            }
+                        if (lend.checked && to.value === 'some') {
+                            value.lendTo = borrowerChoice.boxes.filter(b => b.checked).map(b => b.value).sort();
                         }
                         return value;
                     };
                     // Shows what the sidecar derives: as saved, or as a preview of unsaved changes. A preview that
                     // matches the saved result shows as the current state, since nothing changes for this library.
-                    const summary = result => JSON.stringify([result.owners.map(u => u.id),
+                    const summary = result => JSON.stringify([result.setting === null, result.owners.map(u => u.id),
                         result.receivesFor.map(u => [u.id, Array.isArray(u.from) ? u.from.map(f => f.id) : null]),
-                        (result.lendsTo || []).map(u => u.id),
-                        result.problems.map(p => p.code + ' ' + p.message)]);
+                        (result.lendsTo || []).map(u => u.id), result.problems.map(p => p.code + ' ' + p.message)]);
                     const savedSummary = summary(library);
                     node.showResult = (result, preview) => {
                         preview = preview && summary(result) !== savedSummary;
                         node.classList.toggle('jfs-preview', preview);
-                        ownersLabel.textContent = preview ? 'Can share (after saving)' : 'Can share now';
-                        receiversLabel.textContent = preview ? 'Receives shares for (after saving)' : 'Receives shares for';
+                        const after = preview ? ' (after saving)' : '';
+                        ownersLabel.textContent = 'Owners' + after;
+                        viewersLabel.textContent = 'Viewers' + after;
+                        receiversLabel.textContent = 'Receives shares for' + after;
+                        borrowersLabel.textContent = 'Can borrow' + after;
                         owners.textContent = names(result.owners);
+                        const ownerIds = new Set(result.owners.map(u => u.id));
+                        viewers.textContent = names(result.access.filter(u => !ownerIds.has(u.id)));
                         receivers.textContent = receiverNames(result.receivesFor);
-                        borrowersLabel.textContent = preview ? 'Can borrow (after saving)' : 'Can borrow';
                         borrowers.textContent = names(result.lendsTo || []);
-                        problems.replaceChildren(...result.problems.map(p => element('li', { textContent: p.message })));
-                        problems.hidden = !result.problems.length;
+                        const shown = result.problems.filter(p => p.code !== 'unconfigured');
+                        problems.replaceChildren(...shown.map(p => element('li', { textContent: p.message })));
+                        problems.hidden = !shown.length;
+                        eligibility(senderChoice.boxes, result.senders);
+                        eligibility(borrowerChoice.boxes, result.borrowers);
                     };
                     node.showResult(library, false);
-                    const markUnsaved = () => { unsaved.hidden = sameSetting(node.readSetting(), saved); };
-                    mode.addEventListener('change', showUser);
-                    receive.addEventListener('change', showSenders);
-                    from.addEventListener('change', showSenders);
-                    lend.addEventListener('change', showBorrowers);
-                    to.addEventListener('change', showBorrowers);
-                    for (const input of [mode, user, receive, from, ...senderBoxes, lend, to, ...borrowerBoxes]) {
-                        input.addEventListener('change', markUnsaved);
-                        input.addEventListener('change', settingsChanged);
+                    show();
+
+                    const changed = () => {
+                        show();
+                        unsaved.hidden = sameSetting(node.readSetting(), saved);
+                        settingsChanged();
+                    };
+                    configureButton.addEventListener('click', () => {
+                        configured = true;
+                        // Start from the suggestion when no owner is ticked yet.
+                        if (!ownerBoxes.some(b => b.checked)) {
+                            for (const box of ownerBoxes) box.checked = (library.suggestedOwners || []).includes(box.value);
+                        }
+                        changed();
+                    });
+                    resetButton.addEventListener('click', () => {
+                        configured = false;
+                        changed();
+                    });
+                    for (const input of [receive, from, lend, to, ...ownerBoxes, ...senderChoice.boxes, ...borrowerChoice.boxes]) {
+                        input.addEventListener('change', changed);
                     }
                     return node;
                 };
 
-                // Returns {libraries} for PUT and preview bodies, or {error} when a setting is incomplete.
+                // The body for PUT and previews: every configured library. Left out, a library becomes not configured.
                 const collectSettings = () => {
                     const libraries = {};
                     for (const node of librariesList.querySelectorAll('.jfs-library')) {
                         const setting = node.readSetting();
-                        if (setting.mode === 'user' && !setting.userId) {
-                            return { error: 'Choose the owner of every library set to a specific user.' };
-                        }
-                        libraries[node.dataset.libraryId] = setting;
+                        if (setting) libraries[node.dataset.libraryId] = setting;
                     }
-                    return { libraries };
+                    return libraries;
                 };
 
                 const showLibraries = data => {
                     revision = data.revision;
-                    senders = Array.isArray(data.users) ? data.users : null;
-                    lending = !!senders && Array.isArray(data.features) && data.features.includes('lend');
-                    page.querySelector('#JellyfinShareLendingHelp').hidden = !lending;
+                    users = Array.isArray(data.users) ? data.users : [];
                     dirty = false;
                     librariesList.replaceChildren(...data.libraries.map(renderLibrary));
                     saveButton.disabled = false;
@@ -447,26 +481,17 @@
                 function settingsChanged() {
                     dirty = true;
                     clearTimeout(previewTimer);
-                    if (!previewSupported) {
-                        librariesStatus.textContent = 'Unsaved changes. This sidecar cannot preview them: save to see who can share.';
-                        return;
-                    }
                     previewTimer = setTimeout(preview, previewDelay);
                 }
 
                 const preview = () => {
-                    const settings = collectSettings();
-                    if (settings.error) {
-                        librariesStatus.textContent = settings.error;
-                        return;
-                    }
                     const request = ++previewRequest;
                     const load = loading;
                     const current = () => request === previewRequest && load === loading && dirty;
                     ApiClient.fetch({
                         url: librariesUrl('/Preview'),
                         type: 'POST',
-                        data: JSON.stringify({ revision, libraries: settings.libraries }),
+                        data: JSON.stringify({ revision, libraries: collectSettings() }),
                         contentType: 'application/json',
                         dataType: 'json',
                     })
@@ -481,13 +506,7 @@
                         })
                         .catch(async failure => {
                             if (!current()) return;
-                            const error = await readError(failure);
-                            if (error.status === 404 && error.code === 'not_found') {
-                                previewSupported = false;
-                                librariesStatus.textContent = 'Unsaved changes. This sidecar cannot preview them: save to see who can share.';
-                                return;
-                            }
-                            librariesStatus.textContent = 'Unsaved changes. Preview unavailable: ' + describeError(error);
+                            librariesStatus.textContent = 'Unsaved changes. Preview unavailable: ' + describeError(await readError(failure));
                         });
                 };
 
@@ -515,11 +534,6 @@
                 page.querySelector('#JellyfinShareLibrariesForm').addEventListener('submit', event => {
                     event.preventDefault();
                     if (revision === null) return;
-                    const settings = collectSettings();
-                    if (settings.error) {
-                        librariesStatus.textContent = settings.error;
-                        return;
-                    }
                     cancelPreview();
                     const request = ++loading;
                     saveButton.disabled = true;
@@ -527,7 +541,7 @@
                     ApiClient.fetch({
                         url: librariesUrl(),
                         type: 'PUT',
-                        data: JSON.stringify({ revision, libraries: settings.libraries }),
+                        data: JSON.stringify({ revision, libraries: collectSettings() }),
                         contentType: 'application/json',
                         dataType: 'json',
                     })

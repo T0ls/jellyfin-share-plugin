@@ -51,6 +51,19 @@ for _ in range(120):
     if call(base, "GET", "/JellyfinShare/Status", token=admin).get("Ready"):
         break
     time.sleep(1)
+# Plugin API v2: libraries start not configured. Each user owns their own two; every PUT sends them all.
+settings = {folders[f"{n} {kind}"].replace("-", "").lower(): {"owners": [users[n].replace("-", "").lower()]}
+            for n in users for kind in ("movies", "shows")}
+
+
+def put_settings():
+    libraries = call(base, "GET", "/JellyfinShare/Libraries", token=admin)
+    code, _, _ = request(base, "PUT", "/JellyfinShare/Libraries", token=admin, raw=json.dumps({
+        "revision": libraries["revision"], "libraries": settings}).encode())
+    return code
+
+
+check(f"{mode}: each user owns their libraries", put_settings() == 200)
 call(base, "POST", "/Library/Refresh", token=admin)
 alice, bob = login(base, "alice", "alicepw"), login(base, "bob", "bobpw")
 
@@ -108,11 +121,9 @@ for name, item in (("movie", movie), ("series", series)):
     code, _, _ = request(base, "DELETE", f"/JellyfinShare/Items/{item['Id']}/Shares/{users['bob']}", token=alice)
     check(f"{mode}: alice unshares the {name}", code == 200, f"{code}")
 if mode == "symlink":
-    # A borrow (sidecar 2.3.0) is a symlink share that bob made himself: the same protection applies.
-    libraries = call(base, "GET", "/JellyfinShare/Libraries", token=admin)
-    code, _, _ = request(base, "PUT", "/JellyfinShare/Libraries", token=admin, raw=json.dumps({
-        "revision": libraries["revision"],
-        "libraries": {folders["alice movies"]: {"mode": "auto", "lend": True}}}).encode())
+    # A borrow is a symlink copy that bob made himself: the same protection applies.
+    settings[folders["alice movies"].replace("-", "").lower()]["lend"] = True
+    code = put_settings()
     check("symlink: alice's movies are lent", code == 200, f"{code}")
     bob_movies = lambda: [i for i in items(bob, users["bob"], "Movie") if (i.get("Path") or "").startswith("/media/bob/")]
     for _ in range(120):  # the unshared movie leaves bob's library first

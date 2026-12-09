@@ -20,16 +20,17 @@ Since jellyfin-share 2.0.0 the plugin is the only way to use it: the sidecar's s
 **Status: early setup.** The plugin currently provides:
 
 - **Sidecar URL**, **Plugin token** and **Load the sharing client in Jellyfin Web** settings in **Dashboard → Plugins → Jellyfin Share**;
-- a **Test connection** button, backed by `GET /JellyfinShare/Status` (administrators only), which checks the token against the sidecar's plugin API and reports whether the sidecar is ready;
+- a **Test connection** button, backed by `GET /JellyfinShare/Status` (administrators only), which checks the token against the sidecar's plugin API, reports whether the sidecar is ready, and says whether the sidecar or the plugin needs updating;
 - sharing endpoints served by Jellyfin itself, described below, which the Web client uses;
 - automatic loading of the Web client, served through Jellyfin: no loader script to paste and no reverse proxy;
 - immediate sidecar updates when users, their library access, or libraries change;
-- **Library ownership** settings: who can share from each movie and series library, and which libraries receive shares.
+- **Library** settings: the owners of each movie and series library (everyone else who can open it is a viewer), which libraries receive shares and from whom, and which lend to borrowers;
+- borrowing from lending libraries, and protection of owners' files from deletion through symlink shares.
 
 ## Requirements
 
 - Jellyfin 12.4 or later
-- A running jellyfin-share sidecar reachable from the Jellyfin server, version 2.0.0 or later. With 1.x sidecars sharing works, but the library ownership settings are unavailable. Previews of unsaved library settings need 2.1.0, choosing whom a library receives shares from needs 2.2.0, and borrowing needs 2.3.0
+- A running jellyfin-share sidecar reachable from the Jellyfin server, version 3.0.0 or later (plugin API v2). With older sidecars, the connection test and the settings page ask to update it; for those, use plugin 0.7.0.0
 
 ## Build
 
@@ -53,7 +54,7 @@ docker run --rm -v "$PWD":/src:z -w /src mcr.microsoft.com/dotnet/sdk:10.0 dotne
 
 `tests/e2e/run-deletion.sh` runs Jellyfin with writable media and the sidecar from the jellyfin-share checkout, once with symlinks and once with hardlinks: deleting a symlink share or borrow in Jellyfin must be refused and leave the owner's files intact, while deleting a hardlink share only removes the recipient's copy.
 
-`tests/e2e/run-libraries.sh` tests the library ownership settings page in headless Chrome against `tests/e2e/fake_sidecar.py`, a stand-in that implements the plugin API's library routes on fixed users and libraries, including previews of unsaved settings, lending, saves that conflict with another administrator's, and sidecars without lending. It also checks that the borrowing endpoints forward to the sidecar as the signed-in user. It needs Docker and Python 3, and Chrome or Chromium and Node.js for the page.
+`tests/e2e/run-libraries.sh` tests the library settings page in headless Chrome against `tests/e2e/fake_sidecar.py`, a stand-in that implements plugin API v2's library routes on fixed users and libraries: owners and viewers, libraries that are not configured, senders and borrowers with their reasons, previews, saves that conflict with another administrator's, and sidecars that are too old or too new. It also checks that the borrowing endpoints forward to the sidecar as the signed-in user. It needs Docker and Python 3, and Chrome or Chromium and Node.js for the page.
 
 ## Install
 
@@ -65,37 +66,35 @@ Updates appear in the catalog like those of other plugins. Third-party plugins r
 
 ### Install manually
 
-1. Create `plugins/JellyfinShare_0.7.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
+1. Create `plugins/JellyfinShare_0.8.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
 2. Copy `Jellyfin.Plugin.JellyfinShare.dll` into it, readable by the Jellyfin user.
-3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.7.0.0`.
+3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.8.0.0`.
 4. Configure the plugin as in step 3 above.
 
-## Library ownership
+## Libraries
 
-In **Dashboard → Plugins → Jellyfin Share → Library ownership**, an administrator chooses for each movie and series library:
+In **Dashboard → Plugins → Jellyfin Share → Libraries**, an administrator configures each movie and series library:
 
-- **Owners**, the users who can share its items:
-  - **Automatic** (the default): the only user who can open the library, if exactly one can. Users with access to all libraries do not count. Suits one personal library per user;
-  - **A specific user**, chosen among the users who can open the library, including those with access to all libraries;
-  - **Everyone who can open it**;
-  - **Nobody**.
-- **Receives shares**: whether shares can go into the library.
-- **Receives shares from**: with receiving on, **Everyone** (the default) or only the users you tick. A removed or disabled user stays ticked until you untick them, and is ignored meanwhile. Ticking nobody receives from nobody.
-- **Lends to borrowers** (jellyfin-share 2.3.0 or later; hidden with older sidecars): off by default. With it on, **Lends to** offers **Everyone** or only the users you tick, as for receiving.
+- **Owners**: tick them among the users who can open the library, including users with access to all libraries. Owners share the library's items with other users and receive shares and borrows into it. Everyone else who can open the library is a **viewer**: they see everything in it, including what its owners received or borrowed, and change nothing. No owner ticked is allowed: the library is then configured but nobody shares from it or receives into it.
+- **Receives shares**: whether shares go into the library.
+- **Receives shares from**: with receiving on, **Everyone** (the default) or only the users you tick. Users who own no library of the same kind are shown disabled, since they have nothing to share that would land here. A removed or disabled user stays ticked until you untick them, and is ignored meanwhile. Ticking nobody receives from nobody.
+- **Lends to borrowers**: off by default. With it on, **Lends to** offers **Everyone** or only the users you tick. Users who cannot borrow from this library are shown disabled, with the reason: they can already open it, have access to all libraries, or own no library of this kind that receives.
 
-A share goes into a library of the same kind that the recipient can open and that receives shares from the user who shares, the one the fewest users can open. Shares from different users can therefore land in different libraries of the same recipient. Everyone who can open that library sees the shared item. The page shows, for each library, whose shares land in it, and from whom when that is not everyone, for example *Bob (from Alice)*.
+**Not configured.** A new library starts not configured: nobody shares from it, it receives nothing, and it lends nothing. The page marks it and offers **Configure this library**, which proposes the only user who can open it as owner, if there is exactly one. **Set as not configured** turns a library back.
 
-Users who can already open an item's library are not offered as recipients, and users with access to all libraries never receive shares.
+A share goes into a library of the same kind that the recipient **owns** and that receives shares from the user who shares, the one the fewest users can open. Shares from different users can therefore land in different libraries of the same recipient. Everyone who can open that library sees the shared item. Users with access to all libraries never receive or borrow, and users who can already open an item's library are not offered as recipients.
 
-The page also shows who can share from each library now, whose shares land in it, and any problem that keeps a setting from applying, for example a chosen owner who lost access. While you change settings, these lines show the result after saving, in italics, before anything is saved (jellyfin-share 2.1.0 or later; with older sidecars, save to see the effect). Such a library has no owners until the problem is fixed: it never falls back to a broader setting. Shares already made stay in place when ownership changes.
+For each library, the page shows its owners, its viewers, whose shares land in it (and from whom, when that is not everyone, for example *Bob (from Alice)*), who can borrow from it, and any problem that keeps a setting from applying, for example an owner who lost access. While you change settings, these lines show the result after saving, in italics, before anything is saved. An owner who cannot apply is ignored; the other owners still count. Settings never move files: shares already made stay in place, and the current owners manage them.
 
-The sidecar stores the settings, by Jellyfin ID, so renaming users or libraries changes nothing; the plugin keeps no copy. Changes apply at once. If another administrator saved in the meantime, the page says so and reloads the settings, to be checked and saved again.
+The sidecar stores the settings, by Jellyfin ID, so renaming users or libraries changes nothing; the plugin keeps no copy. Saving sends every configured library. Changes apply at once. If another administrator saved in the meantime, the page says so and reloads the settings, to be checked and saved again.
+
+When upgrading from jellyfin-share 2.x, the sidecar converts the old settings once: an automatic or specific owner becomes that owner, *Everyone who can open it* becomes everyone who could open the library at that moment, *Nobody* becomes a library without owners, and an automatic setting with zero or several users becomes not configured. Check the page after upgrading.
 
 ## Borrowing
 
-A library that lends lets users who cannot open it browse its movies or series and **borrow** items into a library of their own that receives shares, without asking an owner. A borrow is the same link as a share, so it is listed in the owners' share dialog with a *Borrowed* badge, and an owner can remove it there. The borrower can return it from the catalog or from the item page, and can also return items shared with them.
+A library that lends lets users who cannot open it browse its movies or series and **borrow** items into a library they own that receives shares, without asking an owner. A borrow is the same link as a share, so it is listed in the owners' share dialog with a *Borrowed* badge, and an owner can remove it there. The borrower can return it from the catalog or from the item page, and can also return items shared with them.
 
-Only enabled users who cannot already open the library, do not have access to all libraries, and can open a receiving library of the same kind can borrow. The settings page lists them for each library under *Can borrow*.
+Only enabled users who cannot already open the library, do not have access to all libraries, and own a receiving library of the same kind can borrow. The settings page lists them for each library under *Can borrow*.
 
 Borrowers see every title in a lending library, including items nobody shared with them. Turn lending on only for libraries whose contents you are happy to show to those users.
 
@@ -150,8 +149,8 @@ Item and borrowing endpoints require a signed-in Jellyfin user (API keys are rej
 | `DELETE /JellyfinShare/Borrows/{itemId}` | Return it, identified by the item in the lending library |
 | `GET /JellyfinShare/Received/{itemId}` | Whether an item in the user's libraries was borrowed or shared with them (`404 not_received` otherwise) |
 | `DELETE /JellyfinShare/Received/{itemId}` | Return it, identified by the user's copy |
-| `GET /JellyfinShare/Libraries` | Library ownership settings, with owners, receivers and problems. Administrators only |
-| `PUT /JellyfinShare/Libraries` | Replace the library ownership settings. JSON body, as the plugin API describes. Administrators only |
+| `GET /JellyfinShare/Libraries` | Library settings, with owners, receivers, senders, borrowers and problems. Administrators only |
+| `PUT /JellyfinShare/Libraries` | Replace the library settings. JSON body, as the plugin API describes; a library left out becomes not configured. Administrators only |
 | `POST /JellyfinShare/Libraries/Preview` | The libraries as the given settings would leave them, without saving. Same body as `PUT`, without a revision check. Administrators only |
 | `GET /JellyfinShare/Status` | Connection check, administrators only |
 | `GET /JellyfinShare/client.js` | The Web client, forwarded from the sidecar. Public |
@@ -168,7 +167,7 @@ Item, borrowing and library endpoints forward to the sidecar's [plugin API](http
 
 Jellyfin's own endpoints that delete media files answer `403 shared_item_protected` for items shared through a symlink (see [Deletion protection](#deletion-protection)).
 
-A sidecar older than 2.0.0 answers the library endpoints with `404 not_found`; the settings page then asks to update it. A sidecar older than 2.1.0 answers previews with `404 not_found`; the page then asks to save to see the effect. A sidecar older than 2.3.0 answers the borrowing endpoints with `404 not_found`, which the Web client takes as "no borrowing".
+The plugin speaks plugin API v2. A sidecar older than 3.0.0 answers every endpoint with `404 not_found`; the connection test and the settings page then ask to update jellyfin-share, and the Web client hides sharing and borrowing. A sidecar that no longer serves v2 answers `410 api_version_unsupported`, passed through unchanged; the page then asks to update the plugin.
 
 The details of plugin-side failures are in the Jellyfin log, prefixed with `Jellyfin Share:`.
 

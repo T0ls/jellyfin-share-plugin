@@ -10,7 +10,7 @@ using Jellyfin.Plugin.JellyfinShare.Configuration;
 namespace Jellyfin.Plugin.JellyfinShare.Sidecar;
 
 /// <summary>
-/// Sends requests to the sidecar's plugin API (v1), defined in the sidecar repo's docs/plugin-api.md.
+/// Sends requests to the sidecar's plugin API (v2, sidecar 3.0.0 and later), defined in the sidecar repo's docs/plugin-api.md.
 /// </summary>
 public class SidecarClient
 {
@@ -25,7 +25,13 @@ public class SidecarClient
     /// </summary>
     public static readonly TimeSpan ChangeTimeout = TimeSpan.FromSeconds(120);
 
-    private const string ApiPrefix = "plugin/v1/";
+    /// <summary>
+    /// The plugin API version this plugin speaks. Sidecars before 3.0.0 answer its routes with 404, and sidecars
+    /// that dropped it answer 410 <c>api_version_unsupported</c>.
+    /// </summary>
+    public const int ApiVersion = 2;
+
+    private const string ApiPrefix = "plugin/v2/";
 
     private const string ClientScriptPath = "jellyfin-share/client.js";
 
@@ -46,7 +52,7 @@ public class SidecarClient
     /// Sends a request without a body to the plugin API and reads the whole response.
     /// </summary>
     /// <param name="method">HTTP method.</param>
-    /// <param name="relativePath">Path below /plugin/v1/, built only from fixed segments and formatted GUIDs.</param>
+    /// <param name="relativePath">Path below /plugin/v2/, built only from fixed segments and formatted GUIDs.</param>
     /// <param name="userId">The authenticated Jellyfin user, for item routes.</param>
     /// <param name="timeout">How long to wait for the sidecar.</param>
     /// <param name="cancellationToken">Cancels the request.</param>
@@ -64,7 +70,7 @@ public class SidecarClient
     /// Sends a request to the plugin API and reads the whole response.
     /// </summary>
     /// <param name="method">HTTP method.</param>
-    /// <param name="relativePath">Path below /plugin/v1/, built only from fixed segments and formatted GUIDs.</param>
+    /// <param name="relativePath">Path below /plugin/v2/, built only from fixed segments and formatted GUIDs.</param>
     /// <param name="userId">The authenticated Jellyfin user, for item routes.</param>
     /// <param name="jsonBody">A JSON body, sent as is, or null for none.</param>
     /// <param name="timeout">How long to wait for the sidecar.</param>

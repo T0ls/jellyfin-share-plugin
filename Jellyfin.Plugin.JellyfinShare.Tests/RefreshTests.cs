@@ -25,7 +25,7 @@ public sealed class RefreshTests : IDisposable
         _scheduler = Scheduler(TimeSpan.FromHours(1));
     }
 
-    private int Calls => _sidecar.Requests.Count(r => r.Method == HttpMethod.Post && r.Uri.AbsolutePath == "/plugin/v1/refresh");
+    private int Calls => _sidecar.Requests.Count(r => r.Method == HttpMethod.Post && r.Uri.AbsolutePath == "/plugin/v2/refresh");
 
     public void Dispose() => _scheduler.Dispose();
 

@@ -1,7 +1,7 @@
 # Metadata for packaging with jprm (https://github.com/oddstr13/jellyfin-plugin-repository-manager).
 name: "Jellyfin Share"
 guid: "6462b145-a660-4ca1-befb-dc8eaf087c9c"
-version: "0.7.0.0"
+version: "0.8.0.0"
 targetAbi: "12.4.0.0"
 framework: "net10.0"
 overview: "Share movies and series between personal libraries"
@@ -15,10 +15,11 @@ imageUrl: "https://raw.githubusercontent.com/T0ls/jellyfin-share-plugin/master/i
 artifacts:
   - "Jellyfin.Plugin.JellyfinShare.dll"
 changelog: >
-  Borrowing (needs jellyfin-share 2.3.0): administrators can let a library
-  lend to everyone or to chosen users, who browse its titles and borrow items
-  into a receiving library of their own, then return them. The settings page
-  shows the lending controls and who can borrow from each library; with older
-  sidecars they stay hidden. New endpoints for any signed-in user:
-  Catalog, Catalog/{libraryId}, Borrows/{itemId} and Received/{itemId}.
-  Deletion protection also covers borrowed items.
+  Needs jellyfin-share 3.0.0 (plugin API v2); with older sidecars the
+  connection test and settings page ask to update it. Library settings are
+  redesigned: for each library, tick its owners among the users who can open
+  it; everyone else who can open it is a viewer, who sees everything in it
+  and changes nothing. New libraries start not configured and do nothing
+  until an administrator configures them, with the only user who can open
+  one proposed as its owner. "Receives shares from" and "Lends to" list
+  every user, with those who cannot take part shown disabled and why.

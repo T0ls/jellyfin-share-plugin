@@ -38,7 +38,7 @@ public class ControllerTests
         Assert.Equal("no-store", controller.Response.Headers.CacheControl.ToString());
         var request = _sidecar.Requests.Single();
         Assert.Equal(HttpMethod.Get, request.Method);
-        Assert.Equal("http://sidecar:8000/plugin/v1/items/d263f472789334cd98fa252dd51d6bd8", request.Uri.ToString());
+        Assert.Equal("http://sidecar:8000/plugin/v2/items/d263f472789334cd98fa252dd51d6bd8", request.Uri.ToString());
         Assert.Equal("b96b149793e4425e80278cf422dc3e26", request.UserId);
     }
 
@@ -48,7 +48,7 @@ public class ControllerTests
         await Controller().Share(Item, Recipient, CancellationToken.None);
         await Controller().Unshare(Item, Recipient, CancellationToken.None);
 
-        var expected = "http://sidecar:8000/plugin/v1/items/d263f472789334cd98fa252dd51d6bd8/shares/34892d74de014b11a7b60dd99f852b54";
+        var expected = "http://sidecar:8000/plugin/v2/items/d263f472789334cd98fa252dd51d6bd8/shares/34892d74de014b11a7b60dd99f852b54";
         Assert.Collection(
             _sidecar.Requests,
             r => Assert.Equal((HttpMethod.Put, expected), (r.Method, r.Uri.ToString())),
@@ -66,7 +66,7 @@ public class ControllerTests
         await Controller().GetReceived(Item, CancellationToken.None);
         await Controller().ReturnReceived(Item, CancellationToken.None);
 
-        const string Base = "http://sidecar:8000/plugin/v1/";
+        const string Base = "http://sidecar:8000/plugin/v2/";
         Assert.Collection(
             _sidecar.Requests,
             r => Assert.Equal((HttpMethod.Get, Base + "catalog"), (r.Method, r.Uri.ToString())),
@@ -86,7 +86,7 @@ public class ControllerTests
         await Controller().GetCatalogLibrary(library, "Amélie & co/?#", "50", "25", CancellationToken.None);
 
         Assert.Equal(
-            "http://sidecar:8000/plugin/v1/catalog/11111111111111111111111111111111?search=Am%C3%A9lie%20%26%20co%2F%3F%23&startIndex=50&limit=25",
+            "http://sidecar:8000/plugin/v2/catalog/11111111111111111111111111111111?search=Am%C3%A9lie%20%26%20co%2F%3F%23&startIndex=50&limit=25",
             _sidecar.Requests.Single().Uri.AbsoluteUri);
     }
 
@@ -96,7 +96,7 @@ public class ControllerTests
     [InlineData(HttpStatusCode.Forbidden, "{\"code\":\"not_lendable\",\"message\":\"Not lent to you\"}")]
     public async Task PassesBorrowingErrorsThrough(HttpStatusCode status, string body)
     {
-        // not_found from a sidecar before 2.3.0 makes the client hide borrowing.
+        // not_found from a sidecar before 3.0.0 makes the client hide borrowing.
         _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(status, body));
 
         var result = Assert.IsType<ContentResult>(await Controller().GetReceived(Item, CancellationToken.None));
@@ -201,11 +201,11 @@ public class ControllerTests
     [Fact]
     public async Task StatusReportsReadySidecar()
     {
-        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(HttpStatusCode.OK, "{\"apiVersion\":1,\"ready\":true}"));
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(HttpStatusCode.OK, "{\"apiVersion\":2,\"ready\":true}"));
 
         var status = (await Controller().GetStatus(CancellationToken.None)).Value!;
 
-        Assert.Equal(new SidecarStatus(true, true, 1, null), status);
+        Assert.Equal(new SidecarStatus(true, true, 2, null), status);
         Assert.Null(_sidecar.Requests.Single().UserId);
     }
 
@@ -225,13 +225,52 @@ public class ControllerTests
     [Fact]
     public async Task StatusReportsSidecarNotReady()
     {
-        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(HttpStatusCode.OK, "{\"apiVersion\":1,\"ready\":false}"));
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(HttpStatusCode.OK, "{\"apiVersion\":2,\"ready\":false}"));
 
         var status = (await Controller().GetStatus(CancellationToken.None)).Value!;
 
         Assert.True(status.Reachable);
         Assert.False(status.Ready);
         Assert.NotNull(status.Error);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound, "{\"code\":\"not_found\",\"message\":\"Not found\"}", "Update jellyfin-share to 3.0.0 or later.")]
+    [InlineData(HttpStatusCode.Gone, "{\"code\":\"api_version_unsupported\",\"message\":\"Update the plugin\"}", "Update the Jellyfin Share plugin.")]
+    [InlineData(HttpStatusCode.OK, "{\"apiVersion\":1,\"ready\":true}", "Update jellyfin-share to 3.0.0 or later.")]
+    [InlineData(HttpStatusCode.OK, "{\"apiVersion\":3,\"ready\":true}", "Update the Jellyfin Share plugin.")]
+    public async Task StatusSaysWhichSideToUpdate(HttpStatusCode status, string body, string advice)
+    {
+        // Sidecars before 3.0.0 do not serve /plugin/v2/; later ones may drop v2 with 410.
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(status, body));
+
+        var result = (await Controller().GetStatus(CancellationToken.None)).Value!;
+
+        Assert.True(result.Reachable);
+        Assert.False(result.Ready);
+        Assert.EndsWith(advice, result.Error, StringComparison.Ordinal);
+        Assert.Equal("http://sidecar:8000/plugin/v2/status", _sidecar.Requests.Single().Uri.ToString());
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Conflict, "{\"code\":\"already_visible\",\"message\":\"Bob already sees Carol's copy\"}")]
+    [InlineData(HttpStatusCode.Gone, "{\"code\":\"api_version_unsupported\",\"message\":\"Update the plugin\"}")]
+    [InlineData(HttpStatusCode.Forbidden, "{\"code\":\"not_owner\",\"message\":\"You may not remove this copy\"}")]
+    public async Task PassesV2ErrorsThrough(HttpStatusCode status, string body)
+    {
+        _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(status, body));
+
+        foreach (var result in new[]
+        {
+            await Controller().Share(Item, Recipient, CancellationToken.None),
+            await Controller().Borrow(Item, CancellationToken.None),
+            await Controller().ReturnBorrow(Item, CancellationToken.None),
+            await Controller().ReturnReceived(Item, CancellationToken.None),
+        })
+        {
+            var content = Assert.IsType<ContentResult>(result);
+            Assert.Equal(((int)status, body), (content.StatusCode, content.Content));
+        }
     }
 
     [Fact]
@@ -281,7 +320,7 @@ public class ControllerTests
         Assert.Equal("no-store", controller.Response.Headers.CacheControl.ToString());
         var request = _sidecar.Requests.Single();
         Assert.Equal(HttpMethod.Get, request.Method);
-        Assert.Equal("http://sidecar:8000/plugin/v1/libraries", request.Uri.ToString());
+        Assert.Equal("http://sidecar:8000/plugin/v2/libraries", request.Uri.ToString());
         Assert.Null(request.UserId);
         Assert.Null(request.Body);
     }
@@ -298,7 +337,7 @@ public class ControllerTests
         Assert.Equal((200, "{\"revision\":8,\"libraries\":[]}"), (result.StatusCode, result.Content));
         var request = _sidecar.Requests.Single();
         Assert.Equal(HttpMethod.Put, request.Method);
-        Assert.Equal("http://sidecar:8000/plugin/v1/libraries", request.Uri.ToString());
+        Assert.Equal("http://sidecar:8000/plugin/v2/libraries", request.Uri.ToString());
         Assert.Equal("application/json; charset=utf-8", request.ContentType);
         Assert.Equal(Body, request.Body);
         Assert.Null(request.UserId);
@@ -315,7 +354,7 @@ public class ControllerTests
         Assert.Equal((200, "{\"revision\":7,\"libraries\":[]}"), (result.StatusCode, result.Content));
         var request = _sidecar.Requests.Single();
         Assert.Equal(HttpMethod.Post, request.Method);
-        Assert.Equal("http://sidecar:8000/plugin/v1/libraries/preview", request.Uri.ToString());
+        Assert.Equal("http://sidecar:8000/plugin/v2/libraries/preview", request.Uri.ToString());
         Assert.Equal(Body, request.Body);
         Assert.Null(request.UserId);
     }
@@ -323,7 +362,7 @@ public class ControllerTests
     [Fact]
     public async Task PassesMissingPreviewRouteThrough()
     {
-        // Sidecars before 2.1.0: the page then asks to save to see the effect.
+        // Sidecars before 3.0.0: the page then asks to update the sidecar.
         const string Body = "{\"code\":\"not_found\",\"message\":\"Not found\"}";
         _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(HttpStatusCode.NotFound, Body));
 
