@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -109,6 +110,18 @@ public sealed class SidecarRefreshScheduler : IDisposable
         _logger.LogDebug("Jellyfin Share: sidecar refresh scheduled ({Reason})", reason);
     }
 
+    /// <summary>
+    /// Tells the sidecar at once that Jellyfin deleted a user (POST /plugin/v2/users/{id}/deleted), so it removes
+    /// the copies nobody uses any more, then schedules the usual refresh.
+    /// </summary>
+    /// <param name="userId">The deleted user.</param>
+    /// <param name="name">The deleted user's name, for the log.</param>
+    public void UserDeleted(Guid userId, string name)
+    {
+        _ = SendUserDeletedAsync(userId, name);
+        Request($"user \"{name}\" deleted");
+    }
+
     /// <inheritdoc />
     public void Dispose()
     {
@@ -175,6 +188,54 @@ public sealed class SidecarRefreshScheduler : IDisposable
                 _sendAgain = false;
                 reason = "changes during the previous refresh";
             }
+        }
+    }
+
+    private async Task SendUserDeletedAsync(Guid userId, string name)
+    {
+        try
+        {
+            var response = await _sidecar
+                .SendAsync(
+                    HttpMethod.Post,
+                    "users/" + userId.ToString("N", CultureInfo.InvariantCulture) + "/deleted",
+                    null,
+                    SidecarClient.ReadTimeout,
+                    _shutdown.Token)
+                .ConfigureAwait(false);
+            if (response.StatusCode is >= 200 and < 300)
+            {
+                _logger.LogInformation("Jellyfin Share: told the sidecar that user \"{Name}\" was deleted", name);
+            }
+            else if (response.StatusCode != StatusCodes.Status404NotFound)
+            {
+                // A 404 is a sidecar older than 3.3.0: it only gets the refresh.
+                _logger.LogWarning(
+                    "Jellyfin Share: the sidecar answered HTTP {Status} to the deletion of user \"{Name}\": {Body}",
+                    response.StatusCode,
+                    name,
+                    response.JsonBody);
+            }
+        }
+        catch (SidecarException ex) when (ex.Failure != SidecarFailure.NotConfigured)
+        {
+            _logger.LogWarning(
+                "Jellyfin Share: could not tell the sidecar that user \"{Name}\" was deleted: {Reason}. Its copies stay; the sidecar log reports them",
+                name,
+                ex.Message);
+        }
+        catch (SidecarException)
+        {
+            // Not configured: nothing to tell.
+        }
+        catch (OperationCanceledException)
+        {
+            // Jellyfin is shutting down.
+        }
+        catch (Exception ex)
+        {
+            // Never let a failed notification escape a background task.
+            _logger.LogWarning(ex, "Jellyfin Share: could not tell the sidecar that user \"{Name}\" was deleted", name);
         }
     }
 

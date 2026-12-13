@@ -1,7 +1,7 @@
 # Metadata for packaging with jprm (https://github.com/oddstr13/jellyfin-plugin-repository-manager).
 name: "Jellyfin Share"
 guid: "6462b145-a660-4ca1-befb-dc8eaf087c9c"
-version: "0.9.0.0"
+version: "0.10.0.0"
 targetAbi: "12.4.0.0"
 framework: "net10.0"
 overview: "Share movies and series between personal libraries"
@@ -15,9 +15,7 @@ imageUrl: "https://raw.githubusercontent.com/T0ls/jellyfin-share-plugin/master/i
 artifacts:
   - "Jellyfin.Plugin.JellyfinShare.dll"
 changelog: >
-  Personal settings (needs jellyfin-share 3.1.0): every user gets a Jellyfin
-  Share page in their own settings, to hide the Share and Borrow buttons, and
-  owners can change receiving and lending of their libraries there. A new
-  switch on the plugin page lets administrators turn owner editing off. The
-  library summary lists viewers as the sidecar reports them. With 3.0.0
-  sidecars the switch and the personal page stay hidden.
+  Deleted users (needs jellyfin-share 3.3.0): when a user is deleted in
+  Jellyfin, the plugin tells the sidecar, which removes the shares and borrows
+  they received that nobody else sees. Shares other users still see stay and
+  show as "Deleted user". Older sidecars only get the usual refresh.

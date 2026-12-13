@@ -46,6 +46,31 @@ public sealed class RefreshTests : IDisposable
     }
 
     [Fact]
+    public async Task UserDeletedTellsTheSidecarAndRefreshes()
+    {
+        var userId = Guid.Parse("20809e63-b8de-4546-9000-aaaa71a6da06");
+        _scheduler.UserDeleted(userId, "bob");
+
+        await Eventually.True(() => Calls == 1, "a refresh call");
+        var deleted = _sidecar.Requests.Single(r => r.Uri.AbsolutePath != "/plugin/v2/refresh");
+        Assert.Equal(HttpMethod.Post, deleted.Method);
+        Assert.Equal("/plugin/v2/users/20809e63b8de45469000aaaa71a6da06/deleted", deleted.Uri.AbsolutePath);
+        Assert.Equal("Bearer " + TestPlugin.Token, deleted.Authorization);
+        Assert.Null(deleted.UserId);
+    }
+
+    [Fact]
+    public async Task UserDeletedStillRefreshesAnOlderSidecar()
+    {
+        _sidecar.Respond = (request, _) => Task.FromResult(request.RequestUri!.AbsolutePath.EndsWith("/deleted", StringComparison.Ordinal)
+            ? FakeSidecar.Json(HttpStatusCode.NotFound, "{\"code\":\"not_found\",\"message\":\"Not found\"}")
+            : FakeSidecar.Json(HttpStatusCode.Accepted, "{\"accepted\":true}"));
+        _scheduler.UserDeleted(Guid.NewGuid(), "bob");
+
+        await Eventually.True(() => Calls == 1, "a refresh call");
+    }
+
+    [Fact]
     public async Task SendsAtTheLatestAfterMaxDelay()
     {
         using var scheduler = Scheduler(TimeSpan.FromHours(1), debounce: TimeSpan.FromMilliseconds(200), maxDelay: TimeSpan.FromMilliseconds(300));

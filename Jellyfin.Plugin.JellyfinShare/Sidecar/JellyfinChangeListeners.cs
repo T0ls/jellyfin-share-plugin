@@ -97,7 +97,7 @@ public sealed class UserChangeListener :
     /// <inheritdoc />
     public Task OnEvent(UserDeletedEventArgs eventArgs)
     {
-        _scheduler.Request($"user \"{eventArgs.Argument.Username}\" deleted");
+        _scheduler.UserDeleted(eventArgs.Argument.Id, eventArgs.Argument.Username);
         return Task.CompletedTask;
     }
 
