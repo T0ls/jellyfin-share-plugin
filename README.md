@@ -1,10 +1,6 @@
 # Jellyfin Plugin - Jellyfin Share
 
-The Jellyfin Share plugin lets Jellyfin users share movies and series from their personal library with other users, straight from Jellyfin Web. It works together with the [jellyfin-share](https://github.com/T0ls/jellyfin-share) sidecar: the plugin integrates sharing into Jellyfin, while the sidecar remains the only component with write access to media and performs the filesystem operations, so Jellyfin can keep its media mounts read-only.
-
-Mounting media read-only for Jellyfin is recommended, not required. The plugin also protects setups where Jellyfin can write to media: see [Deletion protection](#deletion-protection).
-
-Since jellyfin-share 2.0.0 the plugin is the only way to use it: the sidecar's session-token API under `/jellyfin-share/api/` and the reverse proxy in front of Jellyfin are gone. The sidecar still serves the Web client, `/jellyfin-share/client.js`, which the plugin loads into Jellyfin Web.
+Share movies and series between users' libraries in Jellyfin, straight from Jellyfin Web.
 
 <p align="center">
   <img src="https://img.shields.io/github/last-commit/T0ls/jellyfin-share-plugin/master?logo=semantic-release&logoColor=white&label=Last%20Updated&labelColor=black&color=AA5CC3&cacheSeconds=3600" alt="Last Updated">
@@ -17,44 +13,25 @@ Since jellyfin-share 2.0.0 the plugin is the only way to use it: the sidecar's s
   <img alt="Jellyfin Share" src="images/jellyfin-share.png" width="80%">
 </p>
 
-**Status: early setup.** The plugin currently provides:
+Each user keeps their own library. Open a movie or series you own, select **Manage sharing**, and share it with another user: it appears in their library and plays in any Jellyfin app. Administrators can also let a library lend, so other users borrow titles from it themselves.
 
-- **Sidecar URL**, **Plugin token** and **Load the sharing client in Jellyfin Web** settings in **Dashboard → Plugins → Jellyfin Share**;
-- a **Test connection** button, backed by `GET /JellyfinShare/Status` (administrators only), which checks the token against the sidecar's plugin API, reports whether the sidecar is ready, and says whether the sidecar or the plugin needs updating;
-- sharing endpoints served by Jellyfin itself, described below, which the Web client uses;
-- automatic loading of the Web client, served through Jellyfin: no loader script to paste and no reverse proxy;
-- immediate sidecar updates when users, their library access, or libraries change;
-- **Library** settings: the owners of each movie and series library (everyone else who can open it is a viewer), which libraries receive shares and from whom, and which lend to borrowers;
-- borrowing from lending libraries, and protection of owners' files from deletion through symlink shares.
+The plugin is one half of [jellyfin-share](https://github.com/T0ls/jellyfin-share). It adds sharing to Jellyfin Web and checks who is signed in; the jellyfin-share container does the filesystem work, so Jellyfin can keep its media read-only.
+
+**New here?** Follow the [Quick start](https://github.com/T0ls/jellyfin-share#quick-start) in the jellyfin-share README. It sets up the container and this plugin together.
+
+## Features
+
+- **Manage sharing** on movie and series pages: share or unshare with a user in one click.
+- **Borrowing**: browse libraries lent to you and borrow titles into your own library, then return them.
+- **Library settings** in the Dashboard: owners and viewers of each library, who receives shares from whom, and who can borrow.
+- **Personal settings** for every user: hide the buttons, and as an owner choose receiving and lending of your libraries.
+- **Deletion protection**: deleting a shared item in Jellyfin never deletes the owner's files, even with writable media.
+- **Nothing else to install**: no reverse proxy, no loader script, no other plugin. The client loads through Jellyfin itself, and changes to users and libraries are picked up right away.
 
 ## Requirements
 
 - Jellyfin 12.4 or later
-- A running jellyfin-share sidecar reachable from the Jellyfin server, version 3.0.0 or later (plugin API v2). Personal settings and owner editing need 3.1.0. With older sidecars, the connection test and the settings page ask to update it; for those, use plugin 0.7.0.0
-
-## Build
-
-The build needs the .NET 10 SDK. Without a local SDK, use the official container:
-
-```sh
-docker run --rm -v "$PWD":/src:z -w /src mcr.microsoft.com/dotnet/sdk:10.0 dotnet build -c Release
-```
-
-The plugin is `Jellyfin.Plugin.JellyfinShare/bin/Release/net10.0/Jellyfin.Plugin.JellyfinShare.dll`.
-
-## Test
-
-Unit tests cover the sidecar client, the endpoints' error handling, the Web client injection, and refresh notifications. They run in CI:
-
-```sh
-docker run --rm -v "$PWD":/src:z -w /src mcr.microsoft.com/dotnet/sdk:10.0 dotnet test -c Release
-```
-
-`tests/e2e/run.sh` runs the plugin against a real Jellyfin and sidecar in throwaway containers, without a reverse proxy: sharing and borrowing through the API, the injected Web client, refresh notifications on user and library changes, and, when Chrome or Chromium and Node.js are installed, the sharing and borrowing dialogs in headless Chrome (share and unshare, borrow from the catalog, return from the borrowed copy, and revoke a borrow). It needs Docker, Python 3, and a jellyfin-share checkout (`SIDECAR_DIR`, by default `../jellyfin-share`). It uses host port 18096 (`PORT`) and removes its containers at exit.
-
-`tests/e2e/run-deletion.sh` runs Jellyfin with writable media and the sidecar from the jellyfin-share checkout, once with symlinks and once with hardlinks: deleting a symlink share or borrow in Jellyfin must be refused and leave the owner's files intact, while deleting a hardlink share only removes the recipient's copy.
-
-`tests/e2e/run-libraries.sh` tests the library settings page in headless Chrome against `tests/e2e/fake_sidecar.py`, a stand-in that implements plugin API v2's library routes on fixed users and libraries: owners and viewers, libraries that are not configured, senders and borrowers with their reasons, previews, saves that conflict with another administrator's, and sidecars that are too old or too new. It also checks that the borrowing endpoints forward to the sidecar as the signed-in user. It needs Docker and Python 3, and Chrome or Chromium and Node.js for the page.
+- A running jellyfin-share sidecar reachable from the Jellyfin server, version 3.0.0 or later (plugin API v2). Personal settings and owner editing need 3.1.0, and removing the shares of deleted users needs 3.3.0. With older sidecars, the connection test and the settings page ask to update it; for those, use plugin 0.7.0.0
 
 ## Install
 
@@ -66,9 +43,9 @@ Updates appear in the catalog like those of other plugins. Third-party plugins r
 
 ### Install manually
 
-1. Create `plugins/JellyfinShare_0.9.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
+1. Create `plugins/JellyfinShare_0.10.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
 2. Copy `Jellyfin.Plugin.JellyfinShare.dll` into it, readable by the Jellyfin user.
-3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.9.0.0`.
+3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.10.0.0`.
 4. Configure the plugin as in step 3 above.
 
 ## Libraries
@@ -88,7 +65,7 @@ For each library, the page shows its owners, its viewers, whose shares land in i
 
 **Owner editing** (jellyfin-share 3.1.0; hidden with 3.0.0): with **Owners can change receiving and lending of their libraries** on (the default), owners change *Receives shares*, *Receives shares from*, *Lends to borrowers* and *Lends to* of the libraries they own from their own settings. Only administrators choose owners. Turn it off to keep these settings for administrators only.
 
-The sidecar stores the settings, by Jellyfin ID, so renaming users or libraries changes nothing; the plugin keeps no copy. Saving sends every configured library. Changes apply at once. If another administrator saved in the meantime, the page says so and reloads the settings, to be checked and saved again.
+The sidecar stores the settings, by Jellyfin ID, so renaming users changes nothing; the plugin keeps no copy. Jellyfin gives a renamed library a new ID: jellyfin-share 3.3.0 recognizes it by its folders and keeps its settings. Saving sends every configured library. Changes apply at once. If another administrator saved in the meantime, the page says so and reloads the settings, to be checked and saved again.
 
 When upgrading from jellyfin-share 2.x, the sidecar converts the old settings once: an automatic or specific owner becomes that owner, *Everyone who can open it* becomes everyone who could open the library at that moment, *Nobody* becomes a library without owners, and an automatic setting with zero or several users becomes not configured. Check the page after upgrading.
 
@@ -125,6 +102,8 @@ The plugin recognizes a symlink share by the `.jellyfin-share` file the sidecar 
 
 ## Web client
 
+Since jellyfin-share 2.0.0 the plugin is the only way to use it: the sidecar's session-token API under `/jellyfin-share/api/` and the reverse proxy in front of Jellyfin are gone.
+
 With **Load the sharing client in Jellyfin Web** enabled (the default), the plugin adds `<script defer src="../JellyfinShare/client.js"></script>` to Jellyfin Web's `index.html` as it is served. The path is relative to `/web/`, so a Jellyfin base URL is kept. Files on disk are not changed, so Jellyfin updates are not affected, and turning the setting off restores the original page. Users must reload Jellyfin Web after a change.
 
 `GET /JellyfinShare/client.js` is public, like the rest of Jellyfin Web, because the page loads it before sign-in. The plugin fetches it from the sidecar's `/jellyfin-share/client.js` over the internal network on each request, so the sidecar keeps the only copy and updating the sidecar updates the client. If the sidecar is unreachable, the route answers 502 and the log says why.
@@ -137,7 +116,9 @@ The plugin works alongside other plugins that modify `index.html`, such as File 
 
 ## User and library changes
 
-The sidecar re-reads users and libraries from Jellyfin every 5 minutes. The plugin also tells it to re-read them right away (`POST /plugin/v1/refresh`) when a user is created, deleted, or updated, which includes changes to library access, and when a library is added, removed, renamed, or has its folders or options changed. Changes in a burst are combined into one request, sent 3 seconds after the last change and at most 30 seconds after the first.
+The sidecar re-reads users and libraries from Jellyfin every 5 minutes. The plugin also tells it to re-read them right away (`POST /plugin/v2/refresh`) when a user is created, deleted, or updated, which includes changes to library access, and when a library is added, removed, renamed, or has its folders or options changed. Changes in a burst are combined into one request, sent 3 seconds after the last change and at most 30 seconds after the first.
+
+When a user is deleted, the plugin also tells the sidecar at once (`POST /plugin/v2/users/{id}/deleted`, jellyfin-share 3.3.0). The sidecar checks that the user is gone, removes the shares and borrows they received that nobody else sees, and keeps the others, shown as *Deleted user*.
 
 Sidecars without this route keep working with the 5-minute re-read; the plugin logs this once and tries again after an hour. Failures are logged as warnings and never affect Jellyfin.
 
@@ -186,6 +167,32 @@ Jellyfin's own endpoints that delete media files answer `403 shared_item_protect
 The plugin speaks plugin API v2. A sidecar older than 3.0.0 answers every endpoint with `404 not_found`; the connection test and the settings page then ask to update jellyfin-share, and the Web client hides sharing and borrowing. A sidecar that no longer serves v2 answers `410 api_version_unsupported`, passed through unchanged; the page then asks to update the plugin.
 
 The details of plugin-side failures are in the Jellyfin log, prefixed with `Jellyfin Share:`.
+
+## Development
+
+### Build
+
+The build needs the .NET 10 SDK. Without a local SDK, use the official container:
+
+```sh
+docker run --rm -v "$PWD":/src:z -w /src mcr.microsoft.com/dotnet/sdk:10.0 dotnet build -c Release
+```
+
+The plugin is `Jellyfin.Plugin.JellyfinShare/bin/Release/net10.0/Jellyfin.Plugin.JellyfinShare.dll`.
+
+### Test
+
+Unit tests cover the sidecar client, the endpoints' error handling, the Web client injection, and refresh notifications. They run in CI:
+
+```sh
+docker run --rm -v "$PWD":/src:z -w /src mcr.microsoft.com/dotnet/sdk:10.0 dotnet test -c Release
+```
+
+`tests/e2e/run.sh` runs the plugin against a real Jellyfin and sidecar in throwaway containers, without a reverse proxy: sharing and borrowing through the API, the injected Web client, refresh notifications on user and library changes, and, when Chrome or Chromium and Node.js are installed, the sharing and borrowing dialogs in headless Chrome (share and unshare, borrow from the catalog, return from the borrowed copy, and revoke a borrow). It needs Docker, Python 3, and a jellyfin-share checkout (`SIDECAR_DIR`, by default `../jellyfin-share`). It uses host port 18096 (`PORT`) and removes its containers at exit.
+
+`tests/e2e/run-deletion.sh` runs Jellyfin with writable media and the sidecar from the jellyfin-share checkout, once with symlinks and once with hardlinks: deleting a symlink share or borrow in Jellyfin must be refused and leave the owner's files intact, while deleting a hardlink share only removes the recipient's copy.
+
+`tests/e2e/run-libraries.sh` tests the library settings page in headless Chrome against `tests/e2e/fake_sidecar.py`, a stand-in that implements plugin API v2's library routes on fixed users and libraries: owners and viewers, libraries that are not configured, senders and borrowers with their reasons, previews, saves that conflict with another administrator's, and sidecars that are too old or too new. It also checks that the borrowing endpoints forward to the sidecar as the signed-in user. It needs Docker and Python 3, and Chrome or Chromium and Node.js for the page.
 
 ## Release
 
