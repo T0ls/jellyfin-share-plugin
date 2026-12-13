@@ -295,9 +295,30 @@ def test(args):
             call(base, "POST", f"/Users/{carol['id']}/Policy", policy, admin)
 
     step("burst of 5 user updates", burst, ["bob", "carol"])
+
+    # A share with carol, then her library and carol herself are removed (sidecar 3.3.0, plugin 0.10.0.0).
+    carol_folder = os.path.join(args.media, "carol", "movies")
+    carol_id = carol["id"].replace("-", "").lower()
+    state = call(base, "PUT", f"/JellyfinShare/Items/{movie}/Shares/{carol_id}", token=alice)
+    carol_copy = [name for name in os.listdir(carol_folder) if name != ".jellyfin-share"]
+    check("alice shares with carol", any(r["id"] == carol_id and r["shared"] for r in state["recipients"])
+          and len(carol_copy) == 1, f"{carol_copy}")
+
+    def sidecar_log():
+        logs = subprocess.run(["docker", "logs", args.sidecar_container], capture_output=True, text=True)
+        return logs.stdout + logs.stderr
+
+    # carol still has her copy, so she stays among the recipients, to be unshared.
     step("library removed", lambda: call(base, "DELETE", "/Library/VirtualFolders?" + urllib.parse.urlencode(
-        {"name": "carol movies", "refreshLibrary": "true"}), token=admin), ["bob"])
+        {"name": "carol movies", "refreshLibrary": "true"}), token=admin), ["bob", "carol"])
+    check("removing the library deletes no file and is logged",
+          os.path.lexists(os.path.join(carol_folder, carol_copy[0]))
+          and f"was removed from Jellyfin. Nothing was deleted: 1 shares" in sidecar_log())
     step("user deleted", lambda: call(base, "DELETE", f"/Users/{carol['id']}", token=admin), ["bob"])
+    check("the deleted user's copy nobody else sees is removed",
+          not os.path.lexists(os.path.join(carol_folder, carol_copy[0]))
+          and f"of {carol_id}, who was deleted: nobody else sees it" in sidecar_log()
+          and "Ignored the deletion" not in sidecar_log())
     configured.pop(carol_library, None)
 
     suspension(base, args, s, configured, put_libraries, api)

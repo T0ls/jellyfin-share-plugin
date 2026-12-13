@@ -186,7 +186,8 @@ const setOwnerEditing = async on => {
     return (await apiAs('admin', 'PUT', '/JellyfinShare/Libraries', { revision: libraries.revision, ownerEditing: on, libraries: settings })).status;
 };
 // The settings dialog in the user's preferences, and its fields by label.
-const settingsDialog = `document.querySelector('dialog.jfs-dialog.jfs-dialog-settings[open]')`;
+// The settings dialog is the open one titled Jellyfin Share (the share and Borrow dialogs have other titles).
+const settingsDialog = `[...document.querySelectorAll('dialog.jfs-dialog[open]')].find(d => d.querySelector('.jfs-title')?.textContent === 'Jellyfin Share')`;
 const fieldInput = (text, scope = settingsDialog) => `[...(${scope}?.querySelectorAll('label.jfs-field') || [])]
     .find(l => l.querySelector('span')?.textContent === ${JSON.stringify(text)})?.querySelector('input')`;
 const settingsLibrary = name => `[...(${settingsDialog}?.querySelectorAll('li.jfs-library') || [])]
@@ -361,7 +362,7 @@ try {
     await evaluate(`document.querySelector('dialog.jfs-dialog')?.close()`);
     const shareWidth = await themedShots('share', () => evaluate(`document.querySelector('#jellyfin-share-control').click()`),
         `${row('bob')}?.querySelector('.jfs-action')?.textContent === 'Share'`);
-    check('the Borrow dialog is wider than the share dialog', borrowWidth > shareWidth, `${borrowWidth} vs ${shareWidth} px`);
+    check('the Borrow and share dialogs have the same width', borrowWidth === shareWidth, `${borrowWidth} vs ${shareWidth} px`);
 
     // Personal settings, in alice's own preferences (sidecar 3.1.0).
     await openSettings();
