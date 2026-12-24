@@ -37,7 +37,7 @@ The plugin is one half of [jellyfin-share](https://github.com/T0ls/jellyfin-shar
 
 1. In **Dashboard → Plugins → Repositories**, add a repository with the URL `https://github.com/T0ls/jellyfin-share-plugin/releases/latest/download/manifest.json`.
 2. In **Dashboard → Plugins → Catalog**, install **Jellyfin Share**, then restart Jellyfin.
-3. In **Dashboard → Plugins → Jellyfin Share**, set the sidecar URL, for example `http://jellyfin-share:8000`, and the plugin token (see [Sidecar token](#sidecar-token)), save, and select **Test connection**.
+3. In **Dashboard → Jellyfin Share** (in the sidebar, under Plugins), set the sidecar URL, for example `http://jellyfin-share:8000`, and the plugin token (see [Sidecar token](#sidecar-token)), save, and select **Test connection**.
 
 Updates appear in the catalog like those of other plugins. Third-party plugins run with the full privileges of the Jellyfin server.
 
@@ -50,7 +50,7 @@ Updates appear in the catalog like those of other plugins. Third-party plugins r
 
 ## Libraries
 
-In **Dashboard → Plugins → Jellyfin Share → Libraries**, an administrator configures each movie and series library:
+In **Dashboard → Jellyfin Share → Libraries**, an administrator configures each movie and series library:
 
 - **Owners**: tick them among the users who can open the library, including users with access to all libraries. Owners share the library's items with other users and receive shares and borrows into it. Everyone else who can open the library is a **viewer**: they see everything in it, including what its owners received or borrowed, and change nothing. No owner ticked is allowed: the library is then configured but nobody shares from it or receives into it.
 - **Receives shares**: whether shares go into the library.

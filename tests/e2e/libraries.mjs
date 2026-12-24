@@ -102,7 +102,12 @@ try {
     })()`);
     await waitFor(`!!window.ApiClient?.accessToken() && !location.hash.includes('login')`, 'sign-in');
 
-    await evaluate(`location.hash = '#/configurationpage?name=' + encodeURIComponent('Jellyfin Share')`);
+    // The page is listed in the dashboard sidebar under Plugins; open it from there.
+    const menuLink = `[...document.querySelectorAll('a[href*="configurationpage"]')].find(a => decodeURIComponent(a.getAttribute('href')).includes('name=Jellyfin Share'))`;
+    await evaluate(`location.hash = '#/dashboard'`);
+    await waitFor(`!!${menuLink}`, 'Jellyfin Share in the dashboard sidebar');
+    check('the dashboard sidebar lists Jellyfin Share', true);
+    await evaluate(`${menuLink}.click()`);
     await waitFor(`document.querySelectorAll('${page} .jfs-library').length === 4`, 'the libraries');
     check('the settings page lists the libraries', true);
     await evaluate(`document.querySelector('${page} #JellyfinShareTest').click()`);

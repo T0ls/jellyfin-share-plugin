@@ -50,7 +50,10 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 EmbeddedResourcePath = string.Format(
                     CultureInfo.InvariantCulture,
                     "{0}.Configuration.configPage.html",
-                    GetType().Namespace)
+                    GetType().Namespace),
+                // Listed in the dashboard sidebar under Plugins.
+                EnableInMainMenu = true,
+                MenuIcon = "share"
             }
         ];
     }
