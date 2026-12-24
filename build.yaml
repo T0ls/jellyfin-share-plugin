@@ -1,7 +1,7 @@
 # Metadata for packaging with jprm (https://github.com/oddstr13/jellyfin-plugin-repository-manager).
 name: "Jellyfin Share"
 guid: "6462b145-a660-4ca1-befb-dc8eaf087c9c"
-version: "0.11.0.0"
+version: "0.11.1.0"
 targetAbi: "12.4.0.0"
 framework: "net10.0"
 overview: "Share movies and series between personal libraries"
@@ -15,7 +15,4 @@ imageUrl: "https://raw.githubusercontent.com/T0ls/jellyfin-share-plugin/master/i
 artifacts:
   - "Jellyfin.Plugin.JellyfinShare.dll"
 changelog: >
-  Keeping (needs jellyfin-share 3.4.0): a library that lends can allow
-  borrowers to keep a copy of what they borrow ("Allow keeping"). The sidecar
-  copies the files into the borrower's library, so the copy stays after the
-  original is deleted. New route PUT /JellyfinShare/Borrows/{itemId}/Keep.
+  The settings page is listed in the dashboard sidebar.

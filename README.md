@@ -43,9 +43,9 @@ Updates appear in the catalog like those of other plugins. Third-party plugins r
 
 ### Install manually
 
-1. Create `plugins/JellyfinShare_0.11.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
+1. Create `plugins/JellyfinShare_0.11.1.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
 2. Copy `Jellyfin.Plugin.JellyfinShare.dll` into it, readable by the Jellyfin user.
-3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.11.0.0`.
+3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.11.1.0`.
 4. Configure the plugin as in step 3 above.
 
 ## Libraries
