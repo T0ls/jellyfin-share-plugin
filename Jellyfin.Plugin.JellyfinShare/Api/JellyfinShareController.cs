@@ -260,6 +260,17 @@ public class JellyfinShareController : ControllerBase
         => ForwardAsUser(HttpMethod.Put, BorrowPath(itemId), SidecarClient.ChangeTimeout, cancellationToken);
 
     /// <summary>
+    /// Keeps a borrowed item: the sidecar copies its files into the user's library, borrowing it first if needed.
+    /// </summary>
+    /// <param name="itemId">The item in the lending library.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The borrow state with the copy started, or an error such as <c>507 insufficient_space</c>.</returns>
+    [HttpPut("Borrows/{itemId:guid}/Keep")]
+    [Authorize]
+    public Task<IActionResult> Keep([FromRoute] Guid itemId, CancellationToken cancellationToken)
+        => ForwardAsUser(HttpMethod.Put, BorrowPath(itemId) + "/keep", SidecarClient.ChangeTimeout, cancellationToken);
+
+    /// <summary>
     /// Returns a borrowed or received item, identified by the item in the lending library.
     /// </summary>
     /// <param name="itemId">The item in the lending library.</param>

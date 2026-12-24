@@ -63,6 +63,68 @@ def put_settings():
     return code
 
 
+def hexid(item_id):
+    return item_id.replace("-", "").lower()
+
+
+def keep():
+    """Sidecar 3.4.0: bob keeps a borrowed movie, which then outlives alice's original."""
+    movies, shows = hexid(folders["alice movies"]), hexid(folders["alice shows"])
+    settings[shows]["lend"] = True  # lent, keeping not allowed
+    check("keep: alice's shows are lent without keeping", put_settings() == 200)
+    code, _, raw = request(base, "PUT", f"/JellyfinShare/Borrows/{series['Id']}/Keep", token=bob)
+    error = json.loads(raw).get("code") if raw and raw.startswith(b"{") else None
+    check("keep: refused on a library without lendKeep", code == 403 and error == "not_keepable", f"{code} {error}")
+    check("keep: the refusal leaves no borrow behind", not os.path.lexists(os.path.join(media, "bob/shows/Show")))
+
+    settings[movies]["lendKeep"] = True
+    check("keep: alice's movies allow keeping", put_settings() == 200)
+    got = call(base, "GET", "/JellyfinShare/Libraries", token=admin)
+    setting = next(lib["setting"] for lib in got["libraries"] if hexid(lib["id"]) == movies)
+    check("keep: GET returns lendKeep", setting.get("lendKeep") is True, f"{setting}")
+    code, _, raw = request(base, "PUT", f"/JellyfinShare/Borrows/{movie['Id']}/Keep", token=bob)
+    kept = json.loads(raw).get("kept") if code == 200 else None
+    check("keep: bob keeps the movie", code == 200 and kept in ("copying", "kept"), f"{code} {raw[:200]!r}")
+    staged = set()
+    for _ in range(120):
+        staged |= {i["Path"] for i in items(bob, users["bob"], "Movie") if ".jellyfin-share-" in (i.get("Path") or "")}
+        entry = next(i for i in call(base, "GET", f"/JellyfinShare/Catalog/{movies}", token=bob)["items"]
+                     if i["id"] == hexid(movie["Id"]))
+        if entry["kept"] != "copying":
+            break
+        time.sleep(0.5)
+    check("keep: the copy completes", entry["kept"] == "kept", f"{entry}")
+    folder = os.path.join(media, "bob/movies/Film (2020)")
+    check("keep: bob's movie is a real directory", os.path.isdir(folder) and not os.path.islink(folder))
+
+    def bob_movies():
+        return [i for i in items(bob, users["bob"], "Movie") if (i.get("Path") or "").startswith("/media/bob/")]
+
+    def plays(item):
+        code, _, raw = request(base, "GET", f"/Videos/{item['Id']}/stream?static=true", token=bob)
+        return code == 200 and len(raw) == 200000
+
+    time.sleep(5)  # let Jellyfin act on the sidecar's "Modified" notice
+    found = bob_movies()
+    staged |= {i["Path"] for i in found if ".jellyfin-share-" in i["Path"]}
+    check("keep: Jellyfin never listed the staging folder", not staged, f"{staged}")
+    check("keep: bob sees one movie after the swap, and it plays", len(found) == 1 and plays(found[0]),
+          f"{[i['Path'] for i in found]}")
+
+    # Through Jellyfin: a folder emptied on disk is not dropped from a library left with no items.
+    code, _, _ = request(base, "DELETE", f"/Items/{movie['Id']}", token=admin)
+    check("keep: the admin deletes alice's original", code == 204 and not os.path.exists(ALICE_MOVIE), f"{code}")
+    time.sleep(5)
+    found = bob_movies()
+    check("keep: bob's copy outlives the original and plays", len(found) == 1 and plays(found[0])
+          and os.path.isdir(folder) and not os.path.islink(folder), f"{[i['Path'] for i in found]}")
+    if found:
+        received = call(base, "GET", f"/JellyfinShare/Received/{found[0]['Id']}", token=bob)
+        check("keep: received says kept", received.get("kept") == "kept", f"{received}")
+        code, _, _ = request(base, "DELETE", f"/JellyfinShare/Received/{found[0]['Id']}", token=bob)
+        check("keep: returning deletes the kept copy", code == 200 and not os.path.lexists(folder), f"{code}")
+
+
 check(f"{mode}: each user owns their libraries", put_settings() == 200)
 call(base, "POST", "/Library/Refresh", token=admin)
 alice, bob = login(base, "alice", "alicepw"), login(base, "bob", "bobpw")
@@ -140,4 +202,6 @@ if mode == "symlink":
     check("symlink: bob returns the movie", code == 200 and not os.path.lexists(os.path.join(media, "bob/movies/Film (2020)")), f"{code}")
 
 check(f"{mode}: alice's files are intact at the end", os.path.isfile(ALICE_EPISODE) and os.path.isfile(ALICE_MOVIE))
+if mode == "symlink":
+    keep()  # last: it deletes alice's movie
 sys.exit(1 if e2e.failures else 0)

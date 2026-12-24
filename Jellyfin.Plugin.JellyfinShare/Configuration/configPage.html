@@ -211,7 +211,8 @@
                         && (a.receive !== false) === (b.receive !== false)
                         && (a.receive === false || sortedKey(a.receiveFrom) === sortedKey(b.receiveFrom))
                         && (a.lend === true) === (b.lend === true)
-                        && (a.lend !== true || sortedKey(a.lendTo) === sortedKey(b.lendTo));
+                        && (a.lend !== true || sortedKey(a.lendTo) === sortedKey(b.lendTo))
+                        && (a.lend !== true || (a.lendKeep === true) === (b.lendKeep === true));
                 };
 
                 // Turns a failed ApiClient.fetch (a Response) into the plugin's {code, message} error body.
@@ -336,6 +337,12 @@
                     const borrowerChoice = checkboxList(id + '-to-', 'jfs-borrower',
                         'These users can browse this library and borrow its items into a library they own. With none chosen, it lends to nobody.',
                         userEntries(library.borrowers || users, savedBorrowers, () => 'Removed or disabled user'));
+                    const keepContainer = fromHtml('<div class="jfs-toggle"><label class="jfs-switch">'
+                        + '<input type="checkbox" role="switch" class="jfs-keep" /><span>Allow keeping</span></label>'
+                        + '<div class="fieldDescription">Borrowers can keep a copy of what they borrow, which stays after the original is deleted. Copies take disk space in their libraries.</div></div>');
+                    const keep = keepContainer.querySelector('input');
+                    keep.id = id + '-keep';
+                    keep.checked = !!saved && saved.lend === true && saved.lendKeep === true;
 
                     const eligibility = (boxes, entries) => {
                         const byId = new Map((entries || []).map(e => [e.id, e]));
@@ -373,6 +380,7 @@
                         senderChoice.list,
                         element('div', { className: 'jfs-receive-row' }, [lendContainer, toContainer]),
                         borrowerChoice.list,
+                        keepContainer,
                         element('dl', { className: 'jfs-summary' },
                             [ownersLabel, owners, viewersLabel, viewers, receiversLabel, receivers, borrowersLabel, borrowers]),
                         resetButton,
@@ -386,6 +394,7 @@
                         senderChoice.list.hidden = !receive.checked || from.value !== 'some';
                         toContainer.hidden = !lend.checked;
                         borrowerChoice.list.hidden = !lend.checked || to.value !== 'some';
+                        keepContainer.hidden = !lend.checked;
                     };
 
                     const node = element('section', { className: 'jfs-library' }, [
@@ -410,6 +419,8 @@
                         if (lend.checked && to.value === 'some') {
                             value.lendTo = borrowerChoice.boxes.filter(b => b.checked).map(b => b.value).sort();
                         }
+                        // Always sent back when on: a setting without lendKeep turns keeping off.
+                        if (lend.checked && keep.checked) value.lendKeep = true;
                         return value;
                     };
                     // Shows what the sidecar derives: as saved, or as a preview of unsaved changes. A preview that
@@ -459,7 +470,7 @@
                         configured = false;
                         changed();
                     });
-                    for (const input of [receive, from, lend, to, ...ownerBoxes, ...senderChoice.boxes, ...borrowerChoice.boxes]) {
+                    for (const input of [receive, from, lend, to, keep, ...ownerBoxes, ...senderChoice.boxes, ...borrowerChoice.boxes]) {
                         input.addEventListener('change', changed);
                     }
                     return node;

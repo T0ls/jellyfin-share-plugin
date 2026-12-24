@@ -63,6 +63,7 @@ public class ControllerTests
         await Controller().GetCatalogLibrary(library, null, null, null, CancellationToken.None);
         await Controller().Borrow(Item, CancellationToken.None);
         await Controller().ReturnBorrow(Item, CancellationToken.None);
+        await Controller().Keep(Item, CancellationToken.None);
         await Controller().GetReceived(Item, CancellationToken.None);
         await Controller().ReturnReceived(Item, CancellationToken.None);
 
@@ -73,6 +74,7 @@ public class ControllerTests
             r => Assert.Equal((HttpMethod.Get, Base + "catalog/11111111111111111111111111111111"), (r.Method, r.Uri.ToString())),
             r => Assert.Equal((HttpMethod.Put, Base + "borrows/d263f472789334cd98fa252dd51d6bd8"), (r.Method, r.Uri.ToString())),
             r => Assert.Equal((HttpMethod.Delete, Base + "borrows/d263f472789334cd98fa252dd51d6bd8"), (r.Method, r.Uri.ToString())),
+            r => Assert.Equal((HttpMethod.Put, Base + "borrows/d263f472789334cd98fa252dd51d6bd8/keep"), (r.Method, r.Uri.ToString())),
             r => Assert.Equal((HttpMethod.Get, Base + "received/d263f472789334cd98fa252dd51d6bd8"), (r.Method, r.Uri.ToString())),
             r => Assert.Equal((HttpMethod.Delete, Base + "received/d263f472789334cd98fa252dd51d6bd8"), (r.Method, r.Uri.ToString())));
         Assert.All(_sidecar.Requests, r => Assert.Equal("b96b149793e4425e80278cf422dc3e26", r.UserId));
@@ -126,6 +128,7 @@ public class ControllerTests
     [InlineData(nameof(JellyfinShareController.GetCatalogLibrary))]
     [InlineData(nameof(JellyfinShareController.Borrow))]
     [InlineData(nameof(JellyfinShareController.ReturnBorrow))]
+    [InlineData(nameof(JellyfinShareController.Keep))]
     [InlineData(nameof(JellyfinShareController.GetReceived))]
     [InlineData(nameof(JellyfinShareController.ReturnReceived))]
     [InlineData(nameof(JellyfinShareController.GetMe))]
@@ -328,6 +331,8 @@ public class ControllerTests
     [InlineData(HttpStatusCode.Conflict, "{\"code\":\"already_visible\",\"message\":\"Bob already sees Carol's copy\"}")]
     [InlineData(HttpStatusCode.Gone, "{\"code\":\"api_version_unsupported\",\"message\":\"Update the plugin\"}")]
     [InlineData(HttpStatusCode.Forbidden, "{\"code\":\"not_owner\",\"message\":\"You may not remove this copy\"}")]
+    [InlineData(HttpStatusCode.Forbidden, "{\"code\":\"not_keepable\",\"message\":\"This library does not allow keeping\"}")]
+    [InlineData(HttpStatusCode.InsufficientStorage, "{\"code\":\"insufficient_space\",\"message\":\"Needs 12 GiB\"}")]
     public async Task PassesV2ErrorsThrough(HttpStatusCode status, string body)
     {
         _sidecar.Respond = (_, _) => Task.FromResult(FakeSidecar.Json(status, body));
@@ -337,6 +342,7 @@ public class ControllerTests
             await Controller().Share(Item, Recipient, CancellationToken.None),
             await Controller().Borrow(Item, CancellationToken.None),
             await Controller().ReturnBorrow(Item, CancellationToken.None),
+            await Controller().Keep(Item, CancellationToken.None),
             await Controller().ReturnReceived(Item, CancellationToken.None),
         })
         {

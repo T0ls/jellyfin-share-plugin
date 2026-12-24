@@ -308,17 +308,17 @@ try {
     check('Borrow appears on the home page', true);
     await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     const borrowWidth = await themedShots('borrow', () => evaluate(`document.querySelector('#jellyfin-share-borrow').click()`),
-        `${row('Film')}?.querySelector('.jfs-action')?.textContent === 'Borrow' && !!document.querySelector('dialog.jfs-dialog.jfs-dialog-catalog')`);
+        `${row('Film')}?.querySelector('.jfs-action:not(.jfs-keep)')?.textContent === 'Borrow' && !!document.querySelector('dialog.jfs-dialog.jfs-dialog-catalog')`);
     await waitFor(shown('jellyfin-share-borrow'), 'the Borrow button after the screenshots');
     await evaluate(`document.querySelector('#jellyfin-share-borrow').click()`);
-    await waitFor(`${row('Film')}?.querySelector('.jfs-action')?.textContent === 'Borrow'`, 'the catalog');
+    await waitFor(`${row('Film')}?.querySelector('.jfs-action:not(.jfs-keep)')?.textContent === 'Borrow'`, 'the catalog');
     check('the catalog lists alice\'s movie', true);
     check('the catalog shows a poster', await evaluate(`(() => {
         const img = ${row('Film')}.querySelector('.jfs-poster img');
         return !img || img.src.includes('/Items/${movieId}/Images/Primary');
     })()`));
-    await evaluate(`${row('Film')}.querySelector('.jfs-action').click()`);
-    await waitFor(`${row('Film')}?.querySelector('.jfs-action')?.textContent === 'Return'`, 'the borrow');
+    await evaluate(`${row('Film')}.querySelector('.jfs-action:not(.jfs-keep)').click()`);
+    await waitFor(`${row('Film')}?.querySelector('.jfs-action:not(.jfs-keep)')?.textContent === 'Return'`, 'the borrow');
     check('Borrow creates the link', existsSync(link), await evaluate(dialogStatus));
     check('the dialog says where it went', (await evaluate(dialogStatus)).includes('appears in bob movies'), await evaluate(dialogStatus));
 
@@ -344,9 +344,9 @@ try {
     await evaluate(`location.hash = '#/movies'`);
     await waitFor(shown('jellyfin-share-borrow'), 'the Borrow button on the movies page');
     await evaluate(`document.querySelector('#jellyfin-share-borrow').click()`);
-    await waitFor(`${row('Film')}?.querySelector('.jfs-action')?.textContent === 'Borrow'`, 'the catalog again');
-    await evaluate(`${row('Film')}.querySelector('.jfs-action').click()`);
-    await waitFor(`${row('Film')}?.querySelector('.jfs-action')?.textContent === 'Return'`, 'the second borrow');
+    await waitFor(`${row('Film')}?.querySelector('.jfs-action:not(.jfs-keep)')?.textContent === 'Borrow'`, 'the catalog again');
+    await evaluate(`${row('Film')}.querySelector('.jfs-action:not(.jfs-keep)').click()`);
+    await waitFor(`${row('Film')}?.querySelector('.jfs-action:not(.jfs-keep)')?.textContent === 'Return'`, 'the second borrow');
     check('bob borrows again from the movies page', existsSync(link));
     await signOut();
     await signIn('alice');

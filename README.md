@@ -31,7 +31,7 @@ The plugin is one half of [jellyfin-share](https://github.com/T0ls/jellyfin-shar
 ## Requirements
 
 - Jellyfin 12.4 or later
-- A running jellyfin-share sidecar reachable from the Jellyfin server, version 3.0.0 or later (plugin API v2). Personal settings and owner editing need 3.1.0, and removing the shares of deleted users needs 3.3.0. With older sidecars, the connection test and the settings page ask to update it; for those, use plugin 0.7.0.0
+- A running jellyfin-share sidecar reachable from the Jellyfin server, version 3.0.0 or later (plugin API v2). Personal settings and owner editing need 3.1.0, removing the shares of deleted users needs 3.3.0, and keeping borrowed copies needs 3.4.0. With older sidecars, the connection test and the settings page ask to update it; for those, use plugin 0.7.0.0
 
 ## Install
 
@@ -43,9 +43,9 @@ Updates appear in the catalog like those of other plugins. Third-party plugins r
 
 ### Install manually
 
-1. Create `plugins/JellyfinShare_0.10.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
+1. Create `plugins/JellyfinShare_0.11.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
 2. Copy `Jellyfin.Plugin.JellyfinShare.dll` into it, readable by the Jellyfin user.
-3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.10.0.0`.
+3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.11.0.0`.
 4. Configure the plugin as in step 3 above.
 
 ## Libraries
@@ -56,6 +56,7 @@ In **Dashboard → Plugins → Jellyfin Share → Libraries**, an administrator 
 - **Receives shares**: whether shares go into the library.
 - **Receives shares from**: with receiving on, **Everyone** (the default) or only the users you tick. Users who own no library of the same kind are shown disabled, since they have nothing to share that would land here. A removed or disabled user stays ticked until you untick them, and is ignored meanwhile. Ticking nobody receives from nobody.
 - **Lends to borrowers**: off by default. With it on, **Lends to** offers **Everyone** or only the users you tick. Users who cannot borrow from this library are shown disabled, with the reason: they can already open it, have access to all libraries, or own no library of this kind that receives.
+- **Allow keeping** (jellyfin-share 3.4.0): shown while lending is on, off by default. Borrowers can keep a copy of what they borrow from this library: the sidecar copies the files into their library, so the copy stays after the original is deleted and takes disk space there.
 
 **Not configured.** A new library starts not configured: nobody shares from it, it receives nothing, and it lends nothing. The page marks it and offers **Configure this library**, which proposes the only user who can open it as owner, if there is exactly one. **Set as not configured** turns a library back.
 
@@ -139,6 +140,7 @@ Item, borrowing and personal settings endpoints require a signed-in Jellyfin use
 | `GET /JellyfinShare/Catalog/{libraryId}` | One page of a lent library's movies or series. Query: `search`, `startIndex`, `limit` (others are not forwarded) |
 | `PUT /JellyfinShare/Borrows/{itemId}` | Borrow an item from a lent library |
 | `DELETE /JellyfinShare/Borrows/{itemId}` | Return it, identified by the item in the lending library |
+| `PUT /JellyfinShare/Borrows/{itemId}/Keep` | Keep a borrowed item: copy its files into your library (jellyfin-share 3.4.0) |
 | `GET /JellyfinShare/Received/{itemId}` | Whether an item in the user's libraries was borrowed or shared with them (`404 not_received` otherwise) |
 | `DELETE /JellyfinShare/Received/{itemId}` | Return it, identified by the user's copy |
 | `GET /JellyfinShare/Me` | The user's own settings: preferences and the libraries they own (jellyfin-share 3.1.0) |
