@@ -1,7 +1,7 @@
 # Metadata for packaging with jprm (https://github.com/oddstr13/jellyfin-plugin-repository-manager).
 name: "Jellyfin Share"
 guid: "6462b145-a660-4ca1-befb-dc8eaf087c9c"
-version: "0.11.1.0"
+version: "0.12.0.0"
 targetAbi: "12.4.0.0"
 framework: "net10.0"
 overview: "Share movies and series between personal libraries"
@@ -15,4 +15,8 @@ imageUrl: "https://raw.githubusercontent.com/T0ls/jellyfin-share-plugin/master/i
 artifacts:
   - "Jellyfin.Plugin.JellyfinShare.dll"
 changelog: >
-  The settings page is listed in the dashboard sidebar.
+  Borrowing from a link (needs jellyfin-share 3.5.0): following a direct link
+  to an item the user cannot open, such as Play on Jellyfin in Jellyseerr,
+  offers to borrow it when its library is lent to them. A lending library can
+  be set to lend only through links, staying out of the catalog ("Only
+  through links"). New route GET /JellyfinShare/Borrows/{itemId}.

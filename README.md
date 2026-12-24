@@ -31,7 +31,7 @@ The plugin is one half of [jellyfin-share](https://github.com/T0ls/jellyfin-shar
 ## Requirements
 
 - Jellyfin 12.4 or later
-- A running jellyfin-share sidecar reachable from the Jellyfin server, version 3.0.0 or later (plugin API v2). Personal settings and owner editing need 3.1.0, removing the shares of deleted users needs 3.3.0, and keeping borrowed copies needs 3.4.0. With older sidecars, the connection test and the settings page ask to update it; for those, use plugin 0.7.0.0
+- A running jellyfin-share sidecar reachable from the Jellyfin server, version 3.0.0 or later (plugin API v2). Personal settings and owner editing need 3.1.0, removing the shares of deleted users needs 3.3.0, keeping borrowed copies needs 3.4.0, and borrowing from links needs 3.5.0. With older sidecars, the connection test and the settings page ask to update it; for those, use plugin 0.7.0.0
 
 ## Install
 
@@ -43,9 +43,9 @@ Updates appear in the catalog like those of other plugins. Third-party plugins r
 
 ### Install manually
 
-1. Create `plugins/JellyfinShare_0.11.1.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
+1. Create `plugins/JellyfinShare_0.12.0.0/` in the Jellyfin configuration directory, `/config` in the official Docker image.
 2. Copy `Jellyfin.Plugin.JellyfinShare.dll` into it, readable by the Jellyfin user.
-3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.11.1.0`.
+3. Restart Jellyfin. The log should show `Loaded plugin: Jellyfin Share 0.12.0.0`.
 4. Configure the plugin as in step 3 above.
 
 ## Libraries
