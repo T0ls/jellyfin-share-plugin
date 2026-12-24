@@ -57,6 +57,7 @@ In **Dashboard → Jellyfin Share → Libraries**, an administrator configures e
 - **Receives shares from**: with receiving on, **Everyone** (the default) or only the users you tick. Users who own no library of the same kind are shown disabled, since they have nothing to share that would land here. A removed or disabled user stays ticked until you untick them, and is ignored meanwhile. Ticking nobody receives from nobody.
 - **Lends to borrowers**: off by default. With it on, **Lends to** offers **Everyone** or only the users you tick. Users who cannot borrow from this library are shown disabled, with the reason: they can already open it, have access to all libraries, or own no library of this kind that receives.
 - **Allow keeping** (jellyfin-share 3.4.0): shown while lending is on, off by default. Borrowers can keep a copy of what they borrow from this library: the sidecar copies the files into their library, so the copy stays after the original is deleted and takes disk space there.
+- **Only through links (not in the catalog)** (jellyfin-share 3.5.0): shown while lending is on, off by default. The library stays out of the catalog, but borrowers can still borrow an item from a direct link to it, such as **Play on Jellyfin** in Jellyseerr.
 
 **Not configured.** A new library starts not configured: nobody shares from it, it receives nothing, and it lends nothing. The page marks it and offers **Configure this library**, which proposes the only user who can open it as owner, if there is exactly one. **Set as not configured** turns a library back.
 
@@ -138,6 +139,7 @@ Item, borrowing and personal settings endpoints require a signed-in Jellyfin use
 | `DELETE /JellyfinShare/Items/{itemId}/Shares/{recipientId}` | Remove the share |
 | `GET /JellyfinShare/Catalog` | Libraries lent to the user |
 | `GET /JellyfinShare/Catalog/{libraryId}` | One page of a lent library's movies or series. Query: `search`, `startIndex`, `limit` (others are not forwarded) |
+| `GET /JellyfinShare/Borrows/{itemId}` | Whether you can borrow an item reached by a direct link, with its name and state (jellyfin-share 3.5.0) |
 | `PUT /JellyfinShare/Borrows/{itemId}` | Borrow an item from a lent library |
 | `DELETE /JellyfinShare/Borrows/{itemId}` | Return it, identified by the item in the lending library |
 | `PUT /JellyfinShare/Borrows/{itemId}/Keep` | Keep a borrowed item: copy its files into your library (jellyfin-share 3.4.0) |

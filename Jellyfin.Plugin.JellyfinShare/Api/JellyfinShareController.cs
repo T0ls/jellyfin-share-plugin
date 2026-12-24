@@ -249,6 +249,17 @@ public class JellyfinShareController : ControllerBase
     }
 
     /// <summary>
+    /// Tells whether the current user can borrow an item reached by a direct link, and its borrow state.
+    /// </summary>
+    /// <param name="itemId">The item in the lending library. Episodes and seasons resolve to their series.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The borrow state with the item's name and year, or an error.</returns>
+    [HttpGet("Borrows/{itemId:guid}")]
+    [Authorize]
+    public Task<IActionResult> GetBorrow([FromRoute] Guid itemId, CancellationToken cancellationToken)
+        => ForwardAsUser(HttpMethod.Get, BorrowPath(itemId), SidecarClient.ReadTimeout, cancellationToken);
+
+    /// <summary>
     /// Borrows an item from a library lent to the current user.
     /// </summary>
     /// <param name="itemId">The item in the lending library. Episodes and seasons resolve to their series.</param>
