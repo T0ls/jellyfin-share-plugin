@@ -353,10 +353,11 @@ try {
     await waitFor(`${row('Film')}?.querySelector('.jfs-action:not(.jfs-keep)')?.textContent === 'Borrow'`, 'the return from a link');
     check('Return from the link dialog removes the link', !existsSync(link));
     await evaluate(`document.querySelector('dialog.jfs-dialog')?.close()`);
-    // Not a check: the same link again in the same tab only changes the hash, without a page load.
+    // The same link again in the same tab only changes the hash, without a page load.
     await send('Page.navigate', { url: seerrLink(movieId) + serverId });
-    await sleep(6000);
-    console.log(`INFO  same-document link: dialog ${await evaluate(`!!${catalogDialog}`) ? 'opens' : 'does not open'}`);
+    await waitFor(`!!${catalogDialog} && ${row('Film')}?.querySelector('.jfs-action:not(.jfs-keep)')?.textContent === 'Borrow'`,
+        'the Borrow dialog from the same link in the same tab');
+    check('the same link again in the same tab offers Borrow', true);
     await evaluate(`document.querySelector('dialog.jfs-dialog')?.close()`);
 
     check('alice\'s library stops lending', await setAliceLending({ lend: false }) === 200);

@@ -454,8 +454,9 @@ def borrowing(base, s, alice_library, put_libraries, link, api):
     api("an unlisted library has no catalog page", 403, "GET", f"/JellyfinShare/Catalog/{alice_library}", bob)
     _, body = api("bob looks up the movie by its ID", 200, "GET", f"/JellyfinShare/Borrows/{movie}", bob)
     check("the lookup names the movie and offers Borrow", body and body["name"] and body["received"] is False, json.dumps(body))
-    _, body = api("an unknown ID is not lendable", 403, "GET", f"/JellyfinShare/Borrows/{'0123456789abcdef' * 2}", bob)
-    check("the unknown ID answers not_lendable", body and body.get("code") == "not_lendable", json.dumps(body))
+    for name, unknown in (("an unknown ID", "0123456789abcdef" * 2), ("the empty ID, a folder in Jellyfin", "0" * 32)):
+        _, body = api(f"{name} is not lendable", 403, "GET", f"/JellyfinShare/Borrows/{unknown}", bob)
+        check(f"{name} answers not_lendable", body and body.get("code") == "not_lendable", json.dumps(body))
     put_libraries({alice_library: {"owners": [s["users"]["alice"]], "lend": False}})
     api("a library that does not lend gives no lookup", 403, "GET", f"/JellyfinShare/Borrows/{movie}", bob)
     code, _ = put_libraries({alice_library: {"owners": [s["users"]["alice"]], "lend": True}})
