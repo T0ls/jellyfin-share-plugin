@@ -446,6 +446,18 @@ def borrowing(base, s, alice_library, put_libraries, link, api):
     put_libraries({alice_library: {"owners": [s["users"]["alice"]], "lend": True, "lendTo": []}})
     _, body = api("bob cannot borrow from a library lent to nobody", 403, "PUT", f"/JellyfinShare/Borrows/{movie}", bob)
     check("not_lendable carries its code", body and body.get("code") == "not_lendable", json.dumps(body))
+    # Sidecar 3.5.0: an unlisted library lends only by item ID, e.g. from a Seerr link.
+    code, _ = put_libraries({alice_library: {"owners": [s["users"]["alice"]], "lend": True, "lendUnlisted": True}})
+    check("alice's library lends only through links", code == 200, f"{code}")
+    _, body = api("bob reads the catalog of unlisted lending", 200, "GET", "/JellyfinShare/Catalog", bob)
+    check("the catalog leaves the unlisted library out", body == {"libraries": []}, json.dumps(body))
+    api("an unlisted library has no catalog page", 403, "GET", f"/JellyfinShare/Catalog/{alice_library}", bob)
+    _, body = api("bob looks up the movie by its ID", 200, "GET", f"/JellyfinShare/Borrows/{movie}", bob)
+    check("the lookup names the movie and offers Borrow", body and body["name"] and body["received"] is False, json.dumps(body))
+    _, body = api("an unknown ID is not lendable", 403, "GET", f"/JellyfinShare/Borrows/{'0123456789abcdef' * 2}", bob)
+    check("the unknown ID answers not_lendable", body and body.get("code") == "not_lendable", json.dumps(body))
+    put_libraries({alice_library: {"owners": [s["users"]["alice"]], "lend": False}})
+    api("a library that does not lend gives no lookup", 403, "GET", f"/JellyfinShare/Borrows/{movie}", bob)
     code, _ = put_libraries({alice_library: {"owners": [s["users"]["alice"]], "lend": True}})
     check("alice's library lends to everyone, for the browser test", code == 200, f"{code}")
     return {"owners": [s["users"]["alice"]], "lend": True}

@@ -1,7 +1,7 @@
 // Drives headless Chrome over the DevTools protocol, with no dependencies: signs in as alice, opens her movie,
 // then shares and unshares it with bob through the injected client. Then bob borrows the movie from the
 // catalog, returns it from his copy's page and borrows it again, and alice revokes the borrow from her share
-// dialog. Expects alice's library to lend to bob (e2e.py leaves it so). Run through run.sh.
+// dialog. Bob also follows Seerr links to the movie: listed, unlisted (borrow and return) and not lent. Expects alice's library to lend to bob (e2e.py leaves it so). Run through run.sh.
 // Usage: node browser.mjs <debugging port> <Jellyfin URL> <movie ID> <media directory> [screenshot directory]
 // With a screenshot directory, it saves the Borrow and Manage sharing dialogs in the dark and light themes.
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -214,6 +214,24 @@ const openSettings = async () => {
     await waitFor(`!!${fieldInput('Show the Share and Borrow buttons')}`, 'the settings dialog');
 };
 
+// Changes alice's library setting as the administrator, through the plugin, keeping the other libraries.
+const setAliceLending = async lending => {
+    const auth = token => ({ Authorization: `MediaBrowser Client="jfs-e2e", Device="e2e", DeviceId="jfs-e2e-browser", Version="1"${token ? `, Token="${token}"` : ''}`,
+        'Content-Type': 'application/json' });
+    const admin = (await (await fetch(`${base}/Users/AuthenticateByName`, { method: 'POST', headers: auth(),
+        body: JSON.stringify({ Username: 'admin', Pw: 'adminpw' }) })).json()).AccessToken;
+    const current = await (await fetch(`${base}/JellyfinShare/Libraries`, { headers: auth(admin) })).json();
+    const libraries = Object.fromEntries(current.libraries.filter(l => l.setting).map(l => [l.id, l.setting]));
+    const alice = current.libraries.find(l => l.name === 'alice movies');
+    libraries[alice.id] = { owners: alice.setting.owners, ...lending };
+    const response = await fetch(`${base}/JellyfinShare/Libraries`, { method: 'PUT', headers: auth(admin),
+        body: JSON.stringify({ revision: current.revision, libraries }) });
+    return response.status;
+};
+// Seerr's "Play on Jellyfin" link to an item, which Jellyfin Web rewrites to #/details.
+const seerrLink = id => `${base}/web/index.html#!/details?id=${id}&context=home&serverId=`;
+const catalogDialog = `document.querySelector('dialog.jfs-dialog.jfs-dialog-catalog[open]')`;
+
 // Bob's movies as Jellyfin lists them to him.
 const bobMovies = `ApiClient.getItems(ApiClient.getCurrentUserId(), { recursive: true, includeItemTypes: 'Movie' }).then(r => r.Items.map(i => i.Id))`;
 
@@ -303,6 +321,51 @@ try {
     await signOut();
     await signIn('bob');
     check('bob signs in', true);
+
+    // Bob follows a Seerr link to alice's movie, which he cannot open (sidecar 3.5.0).
+    // A full page load, as when Seerr opens the link in a new tab.
+    const followLink = async () => {
+        await send('Page.navigate', { url: 'about:blank' });
+        await send('Page.navigate', { url: seerrLink(movieId) + serverId });
+        await waitFor(`location.hash.startsWith('#/details') && !!window.ApiClient?.accessToken()`, 'the details route');
+    };
+    await followLink();
+    await waitFor(`!!${catalogDialog} && ${row('Film')}?.querySelector('.jfs-action:not(.jfs-keep)')?.textContent === 'Borrow'`,
+        'the Borrow dialog from a link to a listed library');
+    check('a link to a lent movie offers Borrow', true, await evaluate(dialogText));
+    check('the link dialog lists only that movie', await evaluate(`document.querySelectorAll('dialog.jfs-dialog .jfs-row').length === 1`));
+    await evaluate(`document.querySelector('dialog.jfs-dialog')?.close()`);
+
+    check('alice\'s library lends only through links', await setAliceLending({ lend: true, lendUnlisted: true }) === 200);
+    await followLink();
+    await waitFor(`!!${catalogDialog} && ${row('Film')}?.querySelector('.jfs-action:not(.jfs-keep)')?.textContent === 'Borrow'`,
+        'the Borrow dialog from a link to an unlisted library');
+    await evaluate(`${row('Film')}.querySelector('.jfs-action:not(.jfs-keep)').click()`);
+    await waitFor(`${row('Film')}?.querySelector('.jfs-action:not(.jfs-keep)')?.textContent === 'Return'`, 'the borrow from a link');
+    check('Borrow from a link to an unlisted library creates the link', existsSync(link), await evaluate(dialogStatus));
+    let linked = null;
+    for (let i = 0; i < 90 && !linked; i++) {
+        linked = (await evaluate(bobMovies))?.[0] || null;
+        if (!linked) await sleep(1000);
+    }
+    check('the movie borrowed from a link appears in bob\'s library', !!linked);
+    await evaluate(`${row('Film')}.querySelector('.jfs-action:not(.jfs-keep)').click()`);
+    await waitFor(`${row('Film')}?.querySelector('.jfs-action:not(.jfs-keep)')?.textContent === 'Borrow'`, 'the return from a link');
+    check('Return from the link dialog removes the link', !existsSync(link));
+    await evaluate(`document.querySelector('dialog.jfs-dialog')?.close()`);
+    // Not a check: the same link again in the same tab only changes the hash, without a page load.
+    await send('Page.navigate', { url: seerrLink(movieId) + serverId });
+    await sleep(6000);
+    console.log(`INFO  same-document link: dialog ${await evaluate(`!!${catalogDialog}`) ? 'opens' : 'does not open'}`);
+    await evaluate(`document.querySelector('dialog.jfs-dialog')?.close()`);
+
+    check('alice\'s library stops lending', await setAliceLending({ lend: false }) === 200);
+    await followLink();
+    await sleep(6000);
+    check('a link to a movie that is not lent opens no dialog', await evaluate(`!${catalogDialog}`), await evaluate(dialogText));
+    check('the details route stays as Jellyfin left it', await evaluate(`location.hash.startsWith('#/details?id=${movieId}')`),
+        await evaluate('location.hash'));
+    check('alice\'s library lends to everyone again', await setAliceLending({ lend: true }) === 200);
     await evaluate(`location.hash = '#/home'`);
     await waitFor(shown('jellyfin-share-borrow'), 'the Borrow button on the home page');
     check('Borrow appears on the home page', true);
@@ -451,8 +514,9 @@ try {
     check('administrator turns owner editing back on', (await setOwnerEditing(true)) === 200);
     await evaluate(`document.querySelector('dialog.jfs-dialog')?.close()`);
 
+    // 403 on Borrows/{id}: the link lookup for a movie that is not lent.
     check('only plugin routes are used',
-        pluginRequests.length > 0 && pluginRequests.every(r => /^200 \/JellyfinShare\/|^404 \/JellyfinShare\/Received\//.test(r)),
+        pluginRequests.length > 0 && pluginRequests.every(r => /^200 \/JellyfinShare\/|^404 \/JellyfinShare\/Received\/|^403 \/JellyfinShare\/Borrows\/[0-9a-f]{32}$/.test(r)),
         pluginRequests.join(', '));
     check('no page exceptions', exceptions.length === 0, exceptions.join('; '));
 } catch (error) {
